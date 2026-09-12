@@ -40,3 +40,54 @@ h1 {
   color: #536963;
   font-size: 0.9rem;
 }
+
+.status[data-status="paired"] {
+  border-color: #7fae96;
+  background: #e7f3ea;
+}
+
+.status[data-status="error"] {
+  border-color: #c9948f;
+  background: #f6eae9;
+}
+
+.pairing {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 1.25rem 0 1rem;
+}
+
+.pairing-label {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.pairing-input {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #bdc9c4;
+  border-radius: 0.4rem;
+  background: #fff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9rem;
+}
+
+.pairing-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.pairing-actions button {
+  padding: 0.4rem 0.9rem;
+  border: 1px solid #bdc9c4;
+  border-radius: 0.4rem;
+  background: #eaf0ed;
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.pairing-submit {
+  border-color: #7fae96;
+  background: #dcece1;
+}

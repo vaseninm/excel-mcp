@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Локальная надстройка Excel Live MCP — каркас проекта." />
+    <meta name="description" content="Локальная надстройка Excel Live MCP — подключение к локальному relay." />
     <title>Excel Live MCP</title>
     <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   </head>
@@ -11,8 +11,33 @@
     <main class="taskpane" aria-labelledby="title">
       <p class="eyebrow">Локальный мост к Excel</p>
       <h1 id="title">Excel Live MCP</h1>
-      <p class="status" role="status">Не подключено</p>
-      <p>Каркас надстройки готов. Подключение к локальному серверу ещё не реализовано.</p>
+      <p class="status" id="pairing-status" role="status">Не подключено</p>
+
+      <form class="pairing" id="pairing-form" autocomplete="off" novalidate>
+        <label class="pairing-label" for="pairing-secret">Pairing secret</label>
+        <input
+          class="pairing-input"
+          id="pairing-secret"
+          name="pairing-secret"
+          type="password"
+          inputmode="text"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          placeholder="pair-v1.…"
+          aria-describedby="pairing-help"
+        />
+        <div class="pairing-actions">
+          <button class="pairing-submit" id="pairing-submit" type="submit">Подключить</button>
+          <button class="pairing-forget" id="pairing-forget" type="button">Забыть</button>
+        </div>
+      </form>
+
+      <p class="note" id="pairing-help">
+        Secret печатает команда <code>serve</code> при первом запуске. Он хранится только в этом
+        профиле Excel, не попадает в книгу и не передаётся никуда, кроме локального relay.
+      </p>
       <p class="note">Надстройка пока не читает и не изменяет книгу.</p>
     </main>
     <script type="module" src="/src/taskpane/main.ts"></script>

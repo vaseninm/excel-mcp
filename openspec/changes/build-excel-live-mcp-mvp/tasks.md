@@ -56,7 +56,7 @@
 
 ## 6. Add-in transport и первый vertical slice
 
-- [ ] 6.1 Реализовать taskpane pairing form и локальное хранение введенного secret без включения его в bundle.
+- [x] 6.1 Реализовать taskpane pairing form и локальное хранение введенного secret без включения его в bundle.
 - [ ] 6.2 Адаптировать MIT SSE reconnect/heartbeat/acknowledgement pattern: удерживать terminal mutation result до durable ACK relay, при reconnect повторять result POST, но не execution; покрыть stale/replayed delivery tests.
 - [ ] 6.3 Реализовать явный dispatcher с boundary validation, последовательным исполнением MCP mutations одной workbook, сериализуемыми result envelopes и normalized errors.
 - [ ] 6.4 Реализовать регистрацию независимой workbook session с именем книги и активным листом.

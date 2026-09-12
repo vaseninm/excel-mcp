@@ -23,20 +23,75 @@ test("manifest identifies a Workbook taskpane with the actual HTTPS entry", asyn
   assert.ok(await read(url.pathname.slice(1)));
 });
 
-test("taskpane exposes its real scaffold state without controls or runtime providers", async () => {
+test("taskpane offers pairing only, with no workbook access or runtime providers", async () => {
   const html = await read("taskpane.html");
-  assert.match(html, /role="status">Не подключено/);
+  assert.match(html, /id="pairing-status" role="status">Не подключено/);
   assert.match(html, /не читает и не изменяет книгу/);
   assert.match(html, /https:\/\/appsforoffice.microsoft.com\/lib\/1\/hosted\/office.js/);
-  assert.doesNotMatch(html, /<(button|input|form)\b/);
+
+  // The pairing form is the only control surface, and the secret field must
+  // never be a plain-text or autofilled input.
+  const inputs = [...html.matchAll(/<input\b[^>]*>/g)].map(([tag]) => tag);
+  assert.equal(inputs.length, 1);
+  assert.match(inputs[0], /type="password"/);
+  assert.match(inputs[0], /autocomplete="off"/);
+  assert.doesNotMatch(html, /\bvalue="pair-v1/);
+  assert.match(html, /<form\b[^>]*id="pairing-form"[^>]*autocomplete="off"/);
+  const buttons = [...html.matchAll(/<button\b[^>]*>/g)];
+  assert.equal(buttons.length, 2);
+
+  // The form never posts anywhere: the credential is applied client-side.
+  assert.doesNotMatch(html, /<form\b[^>]*\baction=/);
+
   const entry = html.match(/type="module" src="([^"]+)"/)?.[1];
   assert.ok(entry);
-  assert.match(await read(entry.slice(1)), /import "\.\/taskpane.css"/);
+  const main = await read(entry.slice(1));
+  assert.match(main, /import "\.\/taskpane.css"/);
+  assert.match(main, /PairingController/);
+
   const packageJson = JSON.parse(await read("package.json"));
   assert.deepEqual(packageJson.dependencies, {
     ajv: "8.17.1",
     "ajv-formats": "3.0.1",
   });
+});
+
+test("no pairing credential is baked into the sources or the production bundle", async () => {
+  // A real credential is `pair-v1.` plus 43 base64url characters. Nothing that
+  // shape may appear in a shipped artifact or in a tracked source file.
+  const credentialPattern = /pair-v1\.[A-Za-z0-9_-]{43}/;
+
+  for (const path of [
+    "taskpane.html",
+    "src/taskpane/main.ts",
+    "src/taskpane/pairing-controller.ts",
+    "src/bridge/pairing.ts",
+    "vite.config.ts",
+  ]) {
+    assert.doesNotMatch(
+      await read(path),
+      credentialPattern,
+      `credential-shaped literal in ${path}`,
+    );
+  }
+
+  const result = await build({
+    root: fileURLToPath(root),
+    logLevel: "silent",
+    build: { write: false },
+  });
+  assert.ok("output" in result);
+  for (const entry of result.output) {
+    const source = entry.type === "chunk" ? entry.code : String(entry.source);
+    assert.doesNotMatch(
+      source,
+      credentialPattern,
+      `credential-shaped literal in ${entry.fileName}`,
+    );
+    // Vite inlines `import.meta.env` at build time; a secret must never be
+    // reachable that way.
+    assert.doesNotMatch(source, /PAIRING_SECRET/i, `pairing env reference in ${entry.fileName}`);
+  }
 });
 
 test("browser-only dev and preview stay on loopback with no proxy or cert side effects", async () => {
