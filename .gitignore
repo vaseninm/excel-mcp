@@ -1,0 +1,16 @@
+.DS_Store
+node_modules/
+addin/node_modules/
+addin/dist/
+.build/
+.cache/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+.tmp/

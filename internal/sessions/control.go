@@ -1,0 +1,154 @@
+package sessions
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"excel-mcp/internal/operations"
+	"excel-mcp/internal/protocol"
+	"excel-mcp/internal/relay"
+)
+
+const defaultControlCommandTimeout = 30 * time.Second
+
+// ControlBackend adapts Registry to relay.ControlBackend. It contains no
+// selected-workbook state: every submission is already bound to one session.
+type ControlBackend struct {
+	Registry       *Registry
+	CommandTimeout time.Duration
+}
+
+func (backend ControlBackend) ListSessions(ctx context.Context) ([]relay.ControlSession, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if backend.Registry == nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	snapshots := backend.Registry.Sessions()
+	result := make([]relay.ControlSession, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		if !snapshot.Connected {
+			continue
+		}
+		result = append(result, relay.ControlSession{
+			Session:     snapshot.Workbook.ID,
+			Name:        snapshot.Workbook.Name,
+			ActiveSheet: snapshot.Workbook.ActiveSheet,
+		})
+	}
+	return result, nil
+}
+
+func (backend ControlBackend) ValidateSession(ctx context.Context, sessionID relay.SessionID) (relay.ControlSession, error) {
+	if err := ctx.Err(); err != nil {
+		return relay.ControlSession{}, err
+	}
+	if backend.Registry == nil {
+		return relay.ControlSession{}, relay.ErrTransportUnavailable
+	}
+	for _, snapshot := range backend.Registry.Sessions() {
+		if snapshot.Workbook.ID != sessionID {
+			continue
+		}
+		if !snapshot.Connected {
+			return relay.ControlSession{}, relay.ErrTransportDisconnected
+		}
+		return relay.ControlSession{
+			Session:     snapshot.Workbook.ID,
+			Name:        snapshot.Workbook.Name,
+			ActiveSheet: snapshot.Workbook.ActiveSheet,
+		}, nil
+	}
+	return relay.ControlSession{}, relay.ErrTransportNotFound
+}
+
+func (backend ControlBackend) SubmitCommand(ctx context.Context, submission relay.CommandSubmission) ([]byte, error) {
+	if backend.Registry == nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	if _, err := backend.ValidateSession(ctx, submission.Correlation.SessionID); err != nil {
+		return nil, err
+	}
+	timeout := backend.CommandTimeout
+	if timeout < 0 {
+		return nil, relay.ErrTransportUnavailable
+	}
+	if timeout == 0 {
+		timeout = defaultControlCommandTimeout
+	}
+	waitContext, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	deadline, ok := waitContext.Deadline()
+	if !ok {
+		return nil, relay.ErrTransportUnavailable
+	}
+
+	kind := relay.KindRead
+	recovery := operations.Recovery{}
+	if submission.Correlation.OperationID != "" {
+		kind = relay.KindMutation
+		recovery = operations.UnavailableRecovery(operations.RecoveryReasonSnapshotNotRegistered)
+	}
+	handle, err := backend.Registry.Enqueue(Request{
+		Correlation: submission.Correlation,
+		Kind:        kind,
+		Payload:     append(json.RawMessage(nil), submission.Payload...),
+		Tool:        submission.Tool,
+		Arguments:   append(json.RawMessage(nil), submission.Arguments...),
+		Recovery:    recovery,
+		Deadline:    deadline,
+	})
+	if err != nil {
+		var known *OperationKnownError
+		if errors.As(err, &known) && known.Status.ResultAvailable {
+			return append([]byte(nil), known.Status.Body...), nil
+		}
+		return nil, mapTransportError(err)
+	}
+	result, err := handle.Wait(waitContext)
+	if err != nil {
+		if kind == relay.KindMutation && errors.Is(err, ErrOutcomeUnknown) {
+			return backend.mutationFailureResult(submission, "OPERATION_OUTCOME_UNKNOWN", "The mutation may have reached Excel; query operation status before retrying")
+		}
+		if kind == relay.KindMutation && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return backend.mutationFailureResult(submission, "TIMEOUT", "The mutation expired before dispatch")
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, mapTransportError(err)
+	}
+	return append([]byte(nil), result.Payload...), nil
+}
+
+func (backend ControlBackend) mutationFailureResult(submission relay.CommandSubmission, code, message string) ([]byte, error) {
+	status, err := backend.Registry.OperationStatus(submission.Correlation.OperationID)
+	if err != nil {
+		return nil, mapTransportError(err)
+	}
+	result := map[string]any{
+		"version":          protocol.CurrentVersion,
+		"id":               submission.Correlation.RequestID,
+		"session":          submission.Correlation.SessionID,
+		"nonce":            submission.Correlation.Nonce,
+		"delivery_id":      submission.Correlation.DeliveryID,
+		"ok":               false,
+		"error":            map[string]any{"code": code, "message": message},
+		"operation_id":     submission.Correlation.OperationID,
+		"execution_state":  status.Record.Execution,
+		"mutation_outcome": status.Record.Outcome,
+		"recovery":         status.Record.Recovery,
+		"retry_safe":       status.Record.Execution == relay.ExecutionNotStarted,
+	}
+	payload, err := json.Marshal(result)
+	if err != nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	if err := protocol.ValidateResult(payload); err != nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	return payload, nil
+}

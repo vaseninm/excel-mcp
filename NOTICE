@@ -1,0 +1,62 @@
+Excel Live MCP — third-party provenance notices
+
+This file records attribution and source provenance. It does not select a
+license for this project or grant additional rights to third-party materials.
+See docs/provenance.md for the current reuse inventory and permission status.
+
+1. open-excel
+
+Source: https://github.com/BuWH/open-excel
+Revision: 5bd3d3e4d3fd62bd997992b2e0a4003ecfb595eb
+Attribution: BuWH/open-excel contributors; upstream manifest provider: Wenhe.
+
+The Add-in scaffold adapts the upstream manifest.xml, vite.config.ts,
+package.json, tsconfig.app.json and biome.json build/Office.js setup.
+tsconfig.app.json maps to addin/tsconfig.json; the other files retain their
+names under addin/. The scaffold uses new project identity and taskpane UI
+and does not include the donor's chat/provider runtime or icons.
+
+No LICENSE, COPYING or NOTICE file was found in the inspected upstream
+revision. The project owner reported that they contacted the author and that
+the author agreed to copying the needed parts. This is a record of that
+user-reported permission, not an independently verified permission instrument
+or a declaration that open-excel is MIT-licensed. The author's correspondence
+and any public-redistribution terms are not included in this repository.
+
+2. henrysouchien/excel-mcp
+
+Source: https://github.com/henrysouchien/excel-mcp
+Revision: 6c912246232e80c282ab4f3d4fc5b27e9901dbe5
+Attribution: henrysouchien/excel-mcp contributors.
+
+The Go relay lifecycle and session registry are original idiomatic Go
+implementations that use the donor's Python relay as a behavioral reference.
+Multi-session, reconnect and timeout test scenarios were adapted
+scenario-by-scenario from python/tests/test_relay_multi_session.py and extended
+for this project's bounded queues and possibly-dispatched/unknown mutation
+semantics. The donor's Python runtime, FastAPI gateway and chat code are not
+included. The detailed reuse inventory is in docs/provenance.md. The following
+text reproduces the upstream LICENSE without adding a copyright holder name
+that the original does not specify:
+
+MIT License
+
+Copyright (c) 2026
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

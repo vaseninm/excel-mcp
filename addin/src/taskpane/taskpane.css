@@ -1,0 +1,42 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #25302e;
+  background: #f7f9f8;
+  font-synthesis: none;
+  line-height: 1.5;
+}
+
+body {
+  margin: 0;
+}
+
+.taskpane {
+  max-width: 32rem;
+  padding: 1.5rem;
+}
+
+.eyebrow {
+  margin: 0;
+  color: #536963;
+  font-size: 0.8rem;
+}
+
+h1 {
+  margin: 0.5rem 0 1.5rem;
+  font-size: 1.6rem;
+}
+
+.status {
+  display: inline-block;
+  margin: 0;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid #bdc9c4;
+  border-radius: 0.4rem;
+  background: #eaf0ed;
+  font-weight: 600;
+}
+
+.note {
+  color: #536963;
+  font-size: 0.9rem;
+}

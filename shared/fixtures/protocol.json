@@ -1,0 +1,2345 @@
+[
+  {
+    "name": "list_workbooks valid input",
+    "schema": "tool_list_workbooks",
+    "valid": true,
+    "data": {}
+  },
+  {
+    "name": "list_workbooks rejects extra field",
+    "schema": "tool_list_workbooks",
+    "valid": false,
+    "data": {
+      "typo": true
+    }
+  },
+  {
+    "name": "switch_workbook valid input",
+    "schema": "tool_switch_workbook",
+    "valid": true,
+    "data": {
+      "session": "session-a"
+    }
+  },
+  {
+    "name": "switch_workbook rejects extra field",
+    "schema": "tool_switch_workbook",
+    "valid": false,
+    "data": {
+      "session": "session-a",
+      "typo": true
+    }
+  },
+  {
+    "name": "get_workbook_context valid input",
+    "schema": "tool_get_workbook_context",
+    "valid": true,
+    "data": {
+      "include_objects": true
+    }
+  },
+  {
+    "name": "get_workbook_context rejects extra field",
+    "schema": "tool_get_workbook_context",
+    "valid": false,
+    "data": {
+      "include_objects": true,
+      "typo": true
+    }
+  },
+  {
+    "name": "get_selection valid input",
+    "schema": "tool_get_selection",
+    "valid": true,
+    "data": {
+      "session": "session-a"
+    }
+  },
+  {
+    "name": "get_selection rejects extra field",
+    "schema": "tool_get_selection",
+    "valid": false,
+    "data": {
+      "session": "session-a",
+      "typo": true
+    }
+  },
+  {
+    "name": "get_range valid input",
+    "schema": "tool_get_range",
+    "valid": true,
+    "data": {
+      "sheet": "Revenue",
+      "range": "A1:C2",
+      "include": [
+        "values",
+        "formulas"
+      ]
+    }
+  },
+  {
+    "name": "get_range rejects extra field",
+    "schema": "tool_get_range",
+    "valid": false,
+    "data": {
+      "sheet": "Revenue",
+      "range": "A1:C2",
+      "include": [
+        "values",
+        "formulas"
+      ],
+      "typo": true
+    }
+  },
+  {
+    "name": "set_range valid input",
+    "schema": "tool_set_range",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "sheet": "Revenue",
+      "range": "B10",
+      "values": [
+        [
+          10
+        ]
+      ],
+      "formulas": [
+        [
+          "=A1"
+        ]
+      ],
+      "number_formats": [
+        [
+          "0.00"
+        ]
+      ],
+      "format": {
+        "font": {
+          "bold": true
+        },
+        "autofit_columns": true
+      }
+    }
+  },
+  {
+    "name": "set_range rejects extra field",
+    "schema": "tool_set_range",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "sheet": "Revenue",
+      "range": "B10",
+      "values": [
+        [
+          10
+        ]
+      ],
+      "formulas": [
+        [
+          "=A1"
+        ]
+      ],
+      "number_formats": [
+        [
+          "0.00"
+        ]
+      ],
+      "format": {
+        "font": {
+          "bold": true
+        },
+        "autofit_columns": true
+      },
+      "typo": true
+    }
+  },
+  {
+    "name": "copy_range valid input",
+    "schema": "tool_copy_range",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "source": {
+        "sheet": "Revenue",
+        "range": "B10"
+      },
+      "destination": {
+        "sheet": "Revenue",
+        "range": "C10:M10"
+      },
+      "mode": "formulas"
+    }
+  },
+  {
+    "name": "copy_range rejects extra field",
+    "schema": "tool_copy_range",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "source": {
+        "sheet": "Revenue",
+        "range": "B10"
+      },
+      "destination": {
+        "sheet": "Revenue",
+        "range": "C10:M10"
+      },
+      "mode": "formulas",
+      "typo": true
+    }
+  },
+  {
+    "name": "modify_sheet valid input",
+    "schema": "tool_modify_sheet",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "action": "create",
+      "name": "Scenario Analysis",
+      "activate": true
+    }
+  },
+  {
+    "name": "modify_sheet rejects extra field",
+    "schema": "tool_modify_sheet",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "action": "create",
+      "name": "Scenario Analysis",
+      "activate": true,
+      "typo": true
+    }
+  },
+  {
+    "name": "modify_structure valid input",
+    "schema": "tool_modify_structure",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "action": "insert_columns",
+      "sheet": "Revenue",
+      "column": "F",
+      "count": 3
+    }
+  },
+  {
+    "name": "modify_structure rejects extra field",
+    "schema": "tool_modify_structure",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "action": "insert_columns",
+      "sheet": "Revenue",
+      "column": "F",
+      "count": 3,
+      "typo": true
+    }
+  },
+  {
+    "name": "modify_object valid input",
+    "schema": "tool_modify_object",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "object_type": "chart",
+      "action": "create",
+      "sheet": "Dashboard",
+      "source_range": "Revenue!A1:M20",
+      "chart_type": "line",
+      "name": "RevenueTrend"
+    }
+  },
+  {
+    "name": "modify_object rejects extra field",
+    "schema": "tool_modify_object",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "object_type": "chart",
+      "action": "create",
+      "sheet": "Dashboard",
+      "source_range": "Revenue!A1:M20",
+      "chart_type": "line",
+      "name": "RevenueTrend",
+      "typo": true
+    }
+  },
+  {
+    "name": "find valid input",
+    "schema": "tool_find",
+    "valid": true,
+    "data": {
+      "type": "formula",
+      "query": "VLOOKUP",
+      "scope": "workbook"
+    }
+  },
+  {
+    "name": "find rejects extra field",
+    "schema": "tool_find",
+    "valid": false,
+    "data": {
+      "type": "formula",
+      "query": "VLOOKUP",
+      "scope": "workbook",
+      "typo": true
+    }
+  },
+  {
+    "name": "inspect_formula valid input",
+    "schema": "tool_inspect_formula",
+    "valid": true,
+    "data": {
+      "sheet": "Revenue",
+      "cell": "M42"
+    }
+  },
+  {
+    "name": "inspect_formula rejects extra field",
+    "schema": "tool_inspect_formula",
+    "valid": false,
+    "data": {
+      "sheet": "Revenue",
+      "cell": "M42",
+      "typo": true
+    }
+  },
+  {
+    "name": "recalculate valid input",
+    "schema": "tool_recalculate",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "mode": "full"
+    }
+  },
+  {
+    "name": "recalculate rejects extra field",
+    "schema": "tool_recalculate",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "mode": "full",
+      "typo": true
+    }
+  },
+  {
+    "name": "execute_officejs valid input",
+    "schema": "tool_execute_officejs",
+    "valid": true,
+    "data": {
+      "code": "return 1;"
+    }
+  },
+  {
+    "name": "execute_officejs rejects extra field",
+    "schema": "tool_execute_officejs",
+    "valid": false,
+    "data": {
+      "code": "return 1;",
+      "typo": true
+    }
+  },
+  {
+    "name": "restore_operation valid input",
+    "schema": "tool_restore_operation",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "restore_token": "signed-token"
+    }
+  },
+  {
+    "name": "restore_operation rejects extra field",
+    "schema": "tool_restore_operation",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "restore_token": "signed-token",
+      "typo": true
+    }
+  },
+  {
+    "name": "get_operation_status valid input",
+    "schema": "tool_get_operation_status",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "get_operation_status rejects extra field",
+    "schema": "tool_get_operation_status",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "typo": true
+    }
+  },
+  {
+    "name": "set_range requires operation id",
+    "schema": "tool_set_range",
+    "valid": false,
+    "data": {
+      "sheet": "Revenue",
+      "range": "B10",
+      "values": [
+        [
+          10
+        ]
+      ],
+      "formulas": [
+        [
+          "=A1"
+        ]
+      ],
+      "number_formats": [
+        [
+          "0.00"
+        ]
+      ],
+      "format": {
+        "font": {
+          "bold": true
+        },
+        "autofit_columns": true
+      }
+    }
+  },
+  {
+    "name": "copy_range requires operation id",
+    "schema": "tool_copy_range",
+    "valid": false,
+    "data": {
+      "source": {
+        "sheet": "Revenue",
+        "range": "B10"
+      },
+      "destination": {
+        "sheet": "Revenue",
+        "range": "C10:M10"
+      },
+      "mode": "formulas"
+    }
+  },
+  {
+    "name": "modify_sheet requires operation id",
+    "schema": "tool_modify_sheet",
+    "valid": false,
+    "data": {
+      "action": "create",
+      "name": "Scenario Analysis",
+      "activate": true
+    }
+  },
+  {
+    "name": "modify_structure requires operation id",
+    "schema": "tool_modify_structure",
+    "valid": false,
+    "data": {
+      "action": "insert_columns",
+      "sheet": "Revenue",
+      "column": "F",
+      "count": 3
+    }
+  },
+  {
+    "name": "modify_object requires operation id",
+    "schema": "tool_modify_object",
+    "valid": false,
+    "data": {
+      "object_type": "chart",
+      "action": "create",
+      "sheet": "Dashboard",
+      "source_range": "Revenue!A1:M20",
+      "chart_type": "line",
+      "name": "RevenueTrend"
+    }
+  },
+  {
+    "name": "recalculate requires operation id",
+    "schema": "tool_recalculate",
+    "valid": false,
+    "data": {
+      "mode": "full"
+    }
+  },
+  {
+    "name": "restore_operation requires operation id",
+    "schema": "tool_restore_operation",
+    "valid": false,
+    "data": {
+      "restore_token": "signed-token"
+    }
+  },
+  {
+    "name": "status rejects session",
+    "schema": "tool_get_operation_status",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "session": "other"
+    }
+  },
+  {
+    "name": "CSV values only",
+    "schema": "tool_get_range",
+    "valid": true,
+    "data": {
+      "sheet": "Data",
+      "range": "A1:B2",
+      "include": [
+        "values"
+      ],
+      "representation": "csv",
+      "cursor": "cursor"
+    }
+  },
+  {
+    "name": "CSV not formulas",
+    "schema": "tool_get_range",
+    "valid": false,
+    "data": {
+      "sheet": "Data",
+      "range": "A1",
+      "include": [
+        "formulas"
+      ],
+      "representation": "csv"
+    }
+  },
+  {
+    "name": "duplicate include",
+    "schema": "tool_get_range",
+    "valid": false,
+    "data": {
+      "sheet": "Data",
+      "range": "A1",
+      "include": [
+        "values",
+        "values"
+      ]
+    }
+  },
+  {
+    "name": "qualified range not accepted",
+    "schema": "tool_get_range",
+    "valid": false,
+    "data": {
+      "sheet": "Data",
+      "range": "Other!A1"
+    }
+  },
+  {
+    "name": "empty write",
+    "schema": "tool_set_range",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "sheet": "Data",
+      "range": "A1"
+    }
+  },
+  {
+    "name": "empty format",
+    "schema": "tool_set_range",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "sheet": "Data",
+      "range": "A1",
+      "format": {}
+    }
+  },
+  {
+    "name": "formula requires equals",
+    "schema": "tool_set_range",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "sheet": "Data",
+      "range": "A1",
+      "formulas": [
+        [
+          "SUM(B1:B2)"
+        ]
+      ]
+    }
+  },
+  {
+    "name": "literal formula-like value",
+    "schema": "tool_set_range",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "sheet": "Data",
+      "range": "A1",
+      "values": [
+        [
+          "=text"
+        ]
+      ]
+    }
+  },
+  {
+    "name": "matrix required",
+    "schema": "tool_set_range",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "sheet": "Data",
+      "range": "A1",
+      "values": [
+        1
+      ]
+    }
+  },
+  {
+    "name": "nonempty matrix",
+    "schema": "tool_set_range",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "sheet": "Data",
+      "range": "A1",
+      "values": [
+        []
+      ]
+    }
+  },
+  {
+    "name": "sheet delete preview",
+    "schema": "tool_modify_sheet",
+    "valid": true,
+    "data": {
+      "action": "delete",
+      "name": "Data",
+      "force": false
+    }
+  },
+  {
+    "name": "sheet delete execution id",
+    "schema": "tool_modify_sheet",
+    "valid": false,
+    "data": {
+      "action": "delete",
+      "name": "Data",
+      "force": true
+    }
+  },
+  {
+    "name": "rename new name",
+    "schema": "tool_modify_sheet",
+    "valid": true,
+    "data": {
+      "action": "rename",
+      "name": "Data",
+      "new_name": "Data 2",
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "rename missing new name",
+    "schema": "tool_modify_sheet",
+    "valid": false,
+    "data": {
+      "action": "rename",
+      "name": "Data",
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "irrelevant action argument",
+    "schema": "tool_modify_sheet",
+    "valid": false,
+    "data": {
+      "action": "delete",
+      "name": "Data",
+      "new_name": "Other"
+    }
+  },
+  {
+    "name": "columns not rows",
+    "schema": "tool_modify_structure",
+    "valid": false,
+    "data": {
+      "action": "insert_columns",
+      "sheet": "Data",
+      "row": 1,
+      "count": 2,
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "rows delete preview",
+    "schema": "tool_modify_structure",
+    "valid": true,
+    "data": {
+      "action": "delete_rows",
+      "sheet": "Data",
+      "row": 1,
+      "count": 2
+    }
+  },
+  {
+    "name": "positive count",
+    "schema": "tool_modify_structure",
+    "valid": false,
+    "data": {
+      "action": "delete_rows",
+      "sheet": "Data",
+      "row": 1,
+      "count": 0
+    }
+  },
+  {
+    "name": "positive row",
+    "schema": "tool_modify_structure",
+    "valid": false,
+    "data": {
+      "action": "delete_rows",
+      "sheet": "Data",
+      "row": 0,
+      "count": 1
+    }
+  },
+  {
+    "name": "height required",
+    "schema": "tool_modify_structure",
+    "valid": false,
+    "data": {
+      "action": "set_row_height",
+      "sheet": "Data",
+      "row": 1,
+      "count": 1,
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "row height",
+    "schema": "tool_modify_structure",
+    "valid": true,
+    "data": {
+      "action": "set_row_height",
+      "sheet": "Data",
+      "row": 1,
+      "count": 1,
+      "height": 22,
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "unfreeze no range",
+    "schema": "tool_modify_structure",
+    "valid": true,
+    "data": {
+      "action": "unfreeze_panes",
+      "sheet": "Data",
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "chart list read",
+    "schema": "tool_modify_object",
+    "valid": true,
+    "data": {
+      "object_type": "chart",
+      "action": "list",
+      "sheet": "Data"
+    }
+  },
+  {
+    "name": "chart update",
+    "schema": "tool_modify_object",
+    "valid": true,
+    "data": {
+      "object_type": "chart",
+      "action": "update",
+      "sheet": "Data",
+      "name": "Chart1",
+      "title": "Trend",
+      "width": 300,
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "chart update target required",
+    "schema": "tool_modify_object",
+    "valid": false,
+    "data": {
+      "object_type": "chart",
+      "action": "update",
+      "sheet": "Data",
+      "title": "Trend",
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "chart update change required",
+    "schema": "tool_modify_object",
+    "valid": false,
+    "data": {
+      "object_type": "chart",
+      "action": "update",
+      "sheet": "Data",
+      "name": "Chart1",
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "refresh only pivot",
+    "schema": "tool_modify_object",
+    "valid": false,
+    "data": {
+      "object_type": "chart",
+      "action": "refresh",
+      "sheet": "Data",
+      "name": "Chart1",
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "pivot refresh needs id",
+    "schema": "tool_modify_object",
+    "valid": false,
+    "data": {
+      "object_type": "pivot_table",
+      "action": "refresh",
+      "sheet": "Data",
+      "name": "Pivot1"
+    }
+  },
+  {
+    "name": "pivot inspect read",
+    "schema": "tool_modify_object",
+    "valid": true,
+    "data": {
+      "object_type": "pivot_table",
+      "action": "inspect",
+      "sheet": "Data",
+      "name": "Pivot1"
+    }
+  },
+  {
+    "name": "object delete preview",
+    "schema": "tool_modify_object",
+    "valid": true,
+    "data": {
+      "object_type": "table",
+      "action": "delete",
+      "sheet": "Data",
+      "name": "Table1"
+    }
+  },
+  {
+    "name": "named range create",
+    "schema": "tool_modify_object",
+    "valid": true,
+    "data": {
+      "object_type": "named_range",
+      "action": "create",
+      "sheet": "Data",
+      "name": "Revenue",
+      "range": "A1:B2",
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "find requires sheet",
+    "schema": "tool_find",
+    "valid": false,
+    "data": {
+      "type": "value",
+      "query": "x",
+      "scope": "sheet"
+    }
+  },
+  {
+    "name": "inspect single cell",
+    "schema": "tool_inspect_formula",
+    "valid": false,
+    "data": {
+      "sheet": "Data",
+      "cell": "A1:B2"
+    }
+  },
+  {
+    "name": "script confirmed",
+    "schema": "tool_execute_officejs",
+    "valid": true,
+    "data": {
+      "code": "return 1;",
+      "force": true,
+      "confirmation_token": "confirmed",
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "script missing token",
+    "schema": "tool_execute_officejs",
+    "valid": false,
+    "data": {
+      "code": "return 1;",
+      "force": true,
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "script missing id",
+    "schema": "tool_execute_officejs",
+    "valid": false,
+    "data": {
+      "code": "return 1;",
+      "force": true,
+      "confirmation_token": "confirmed"
+    }
+  },
+  {
+    "name": "script cannot disable budget",
+    "schema": "tool_execute_officejs",
+    "valid": false,
+    "data": {
+      "code": "return 1;",
+      "max_steps": 0
+    }
+  },
+  {
+    "name": "read command",
+    "schema": "command",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ]
+      }
+    }
+  },
+  {
+    "name": "compatible minor",
+    "schema": "command",
+    "valid": true,
+    "data": {
+      "version": "1.2.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ]
+      }
+    }
+  },
+  {
+    "name": "unknown major",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "2.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ]
+      }
+    }
+  },
+  {
+    "name": "numeric version",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": 1,
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ]
+      }
+    }
+  },
+  {
+    "name": "unknown tool",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "delete_everything",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ]
+      }
+    }
+  },
+  {
+    "name": "invalid arguments",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ],
+        "typo": true
+      }
+    }
+  },
+  {
+    "name": "missing command version",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ]
+      }
+    }
+  },
+  {
+    "name": "missing command id",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ]
+      }
+    }
+  },
+  {
+    "name": "missing command session",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ]
+      }
+    }
+  },
+  {
+    "name": "missing command nonce",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ]
+      }
+    }
+  },
+  {
+    "name": "missing command delivery_id",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ]
+      }
+    }
+  },
+  {
+    "name": "relay local list_workbooks",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "list_workbooks",
+      "arguments": {}
+    }
+  },
+  {
+    "name": "relay local switch_workbook",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "switch_workbook",
+      "arguments": {
+        "session": "session-a"
+      }
+    }
+  },
+  {
+    "name": "relay local get_operation_status",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_operation_status",
+      "arguments": {
+        "operation_id": "op-a"
+      }
+    }
+  },
+  {
+    "name": "write command",
+    "schema": "command",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "set_range",
+      "arguments": {
+        "operation_id": "op-a",
+        "sheet": "Revenue",
+        "range": "B10",
+        "values": [
+          [
+            10
+          ]
+        ],
+        "formulas": [
+          [
+            "=A1"
+          ]
+        ],
+        "number_formats": [
+          [
+            "0.00"
+          ]
+        ],
+        "format": {
+          "font": {
+            "bold": true
+          },
+          "autofit_columns": true
+        }
+      },
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "top operation id required",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "set_range",
+      "arguments": {
+        "operation_id": "op-a",
+        "sheet": "Revenue",
+        "range": "B10",
+        "values": [
+          [
+            10
+          ]
+        ],
+        "formulas": [
+          [
+            "=A1"
+          ]
+        ],
+        "number_formats": [
+          [
+            "0.00"
+          ]
+        ],
+        "format": {
+          "font": {
+            "bold": true
+          },
+          "autofit_columns": true
+        }
+      }
+    }
+  },
+  {
+    "name": "operation id equality",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "set_range",
+      "arguments": {
+        "operation_id": "op-a",
+        "sheet": "Revenue",
+        "range": "B10",
+        "values": [
+          [
+            10
+          ]
+        ],
+        "formulas": [
+          [
+            "=A1"
+          ]
+        ],
+        "number_formats": [
+          [
+            "0.00"
+          ]
+        ],
+        "format": {
+          "font": {
+            "bold": true
+          },
+          "autofit_columns": true
+        }
+      },
+      "operation_id": "op-b"
+    }
+  },
+  {
+    "name": "session equality",
+    "schema": "command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ],
+        "session": "session-b"
+      }
+    }
+  },
+  {
+    "name": "explicit matching session",
+    "schema": "command",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ],
+        "session": "session-a"
+      }
+    }
+  },
+  {
+    "name": "relay client id required",
+    "schema": "relay_command",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ]
+      }
+    }
+  },
+  {
+    "name": "relay client id present",
+    "schema": "relay_command",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "tool": "get_range",
+      "arguments": {
+        "sheet": "Revenue",
+        "range": "A1:C2",
+        "include": [
+          "values",
+          "formulas"
+        ]
+      },
+      "client_connection_id": "client-a"
+    }
+  },
+  {
+    "name": "read result",
+    "schema": "result",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": true,
+      "result": {
+        "values": [
+          [
+            1
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "name": "exclusive result error",
+    "schema": "result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": true,
+      "result": {
+        "values": [
+          [
+            1
+          ]
+        ]
+      },
+      "error": {
+        "code": "OFFICEJS_ERROR",
+        "message": "bad"
+      }
+    }
+  },
+  {
+    "name": "missing result",
+    "schema": "result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": true
+    }
+  },
+  {
+    "name": "read error",
+    "schema": "result",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": false,
+      "error": {
+        "code": "RANGE_INVALID",
+        "message": "Invalid range"
+      }
+    }
+  },
+  {
+    "name": "stable error codes",
+    "schema": "result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": false,
+      "error": {
+        "code": "BAD_ERROR",
+        "message": "bad"
+      }
+    }
+  },
+  {
+    "name": "mutation ready recovery",
+    "schema": "result",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": true,
+      "result": {
+        "values": [
+          [
+            1
+          ]
+        ]
+      },
+      "operation_id": "op-a",
+      "execution_state": "succeeded",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      },
+      "retry_safe": false
+    }
+  },
+  {
+    "name": "mutation needs execution_state",
+    "schema": "result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": true,
+      "result": {
+        "values": [
+          [
+            1
+          ]
+        ]
+      },
+      "operation_id": "op-a",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      },
+      "retry_safe": false
+    }
+  },
+  {
+    "name": "mutation needs mutation_outcome",
+    "schema": "result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": true,
+      "result": {
+        "values": [
+          [
+            1
+          ]
+        ]
+      },
+      "operation_id": "op-a",
+      "execution_state": "succeeded",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      },
+      "retry_safe": false
+    }
+  },
+  {
+    "name": "mutation needs recovery",
+    "schema": "result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": true,
+      "result": {
+        "values": [
+          [
+            1
+          ]
+        ]
+      },
+      "operation_id": "op-a",
+      "execution_state": "succeeded",
+      "mutation_outcome": "applied",
+      "retry_safe": false
+    }
+  },
+  {
+    "name": "mutation needs retry_safe",
+    "schema": "result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": true,
+      "result": {
+        "values": [
+          [
+            1
+          ]
+        ]
+      },
+      "operation_id": "op-a",
+      "execution_state": "succeeded",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      }
+    }
+  },
+  {
+    "name": "partial failure ready recovery",
+    "schema": "result",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": false,
+      "error": {
+        "code": "RANGE_INVALID",
+        "message": "Invalid range"
+      },
+      "operation_id": "op-a",
+      "execution_state": "failed",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      },
+      "retry_safe": false
+    }
+  },
+  {
+    "name": "partial failure unsafe retry",
+    "schema": "result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": false,
+      "error": {
+        "code": "RANGE_INVALID",
+        "message": "Invalid range"
+      },
+      "operation_id": "op-a",
+      "execution_state": "failed",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      },
+      "retry_safe": true
+    }
+  },
+  {
+    "name": "unknown pending",
+    "schema": "result",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": false,
+      "error": {
+        "code": "OPERATION_OUTCOME_UNKNOWN",
+        "message": "Query status; do not repeat with new id"
+      },
+      "operation_id": "op-a",
+      "execution_state": "unknown",
+      "mutation_outcome": "unknown",
+      "recovery": {
+        "state": "pending",
+        "snapshot_id": "snap-a",
+        "reason": "sync-in-flight"
+      },
+      "retry_safe": false
+    }
+  },
+  {
+    "name": "unknown cannot claim not applied",
+    "schema": "result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": false,
+      "error": {
+        "code": "OPERATION_OUTCOME_UNKNOWN",
+        "message": "Query status; do not repeat with new id"
+      },
+      "operation_id": "op-a",
+      "execution_state": "unknown",
+      "mutation_outcome": "not_applied",
+      "recovery": {
+        "state": "pending",
+        "snapshot_id": "snap-a",
+        "reason": "sync-in-flight"
+      },
+      "retry_safe": false
+    }
+  },
+  {
+    "name": "unknown cannot use timeout",
+    "schema": "result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": false,
+      "error": {
+        "code": "TIMEOUT",
+        "message": "timeout"
+      },
+      "operation_id": "op-a",
+      "execution_state": "unknown",
+      "mutation_outcome": "unknown",
+      "recovery": {
+        "state": "pending",
+        "snapshot_id": "snap-a",
+        "reason": "sync-in-flight"
+      },
+      "retry_safe": false
+    }
+  },
+  {
+    "name": "queued timeout not started",
+    "schema": "result",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": false,
+      "error": {
+        "code": "TIMEOUT",
+        "message": "Expired before dispatch"
+      },
+      "operation_id": "op-a",
+      "execution_state": "not_started",
+      "mutation_outcome": "not_applied",
+      "recovery": {
+        "state": "unavailable",
+        "reason": "unsupported"
+      },
+      "retry_safe": true
+    }
+  },
+  {
+    "name": "ready requires token",
+    "schema": "recovery",
+    "valid": false,
+    "data": {
+      "state": "ready",
+      "snapshot_id": "snap-a"
+    }
+  },
+  {
+    "name": "unavailable forbids token",
+    "schema": "recovery",
+    "valid": false,
+    "data": {
+      "state": "unavailable",
+      "reason": "unsupported",
+      "restore_token": "token"
+    }
+  },
+  {
+    "name": "blocked recovery reference",
+    "schema": "recovery",
+    "valid": true,
+    "data": {
+      "state": "blocked",
+      "snapshot_id": "snap-a",
+      "restore_token": "token",
+      "reason": "unverifiable"
+    }
+  },
+  {
+    "name": "blocked reason required",
+    "schema": "recovery",
+    "valid": false,
+    "data": {
+      "state": "blocked",
+      "snapshot_id": "snap-a"
+    }
+  },
+  {
+    "name": "restored no token",
+    "schema": "recovery",
+    "valid": true,
+    "data": {
+      "state": "restored",
+      "snapshot_id": "snap-a"
+    }
+  },
+  {
+    "name": "available status",
+    "schema": "operation_status",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "session": "session-a",
+      "tool": "set_range",
+      "execution_state": "succeeded",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      },
+      "retry_safe": false,
+      "result_available": true,
+      "result_expired": false,
+      "result": {
+        "success": true
+      }
+    }
+  },
+  {
+    "name": "expired retains recovery",
+    "schema": "operation_status",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "session": "session-a",
+      "tool": "set_range",
+      "execution_state": "succeeded",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      },
+      "retry_safe": false,
+      "result_available": false,
+      "result_expired": true
+    }
+  },
+  {
+    "name": "expired forbids body",
+    "schema": "operation_status",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "session": "session-a",
+      "tool": "set_range",
+      "execution_state": "succeeded",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      },
+      "retry_safe": false,
+      "result_available": false,
+      "result_expired": true,
+      "result": {
+        "success": true
+      }
+    }
+  },
+  {
+    "name": "expired not available",
+    "schema": "operation_status",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "session": "session-a",
+      "tool": "set_range",
+      "execution_state": "succeeded",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      },
+      "retry_safe": false,
+      "result_available": true,
+      "result_expired": true,
+      "result": {
+        "success": true
+      }
+    }
+  },
+  {
+    "name": "available requires body",
+    "schema": "operation_status",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "session": "session-a",
+      "tool": "set_range",
+      "execution_state": "succeeded",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      },
+      "retry_safe": false,
+      "result_available": true,
+      "result_expired": false
+    }
+  },
+  {
+    "name": "unknown not terminal expired",
+    "schema": "operation_status",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "session": "session-a",
+      "tool": "set_range",
+      "execution_state": "unknown",
+      "mutation_outcome": "unknown",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      },
+      "retry_safe": false,
+      "result_available": false,
+      "result_expired": true
+    }
+  },
+  {
+    "name": "expired partial failure",
+    "schema": "operation_status",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "session": "session-a",
+      "tool": "set_range",
+      "execution_state": "failed",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "signed-restore"
+      },
+      "retry_safe": false,
+      "result_available": false,
+      "result_expired": true
+    }
+  },
+  {
+    "name": "range first page",
+    "schema": "range_page",
+    "valid": true,
+    "data": {
+      "session": "session-a",
+      "sheet": "Data",
+      "sheet_id": "sheet-a",
+      "address": "A1:B1",
+      "original_range": "A1:B2",
+      "include": [
+        "values"
+      ],
+      "representation": "json",
+      "values": [
+        [
+          1,
+          2
+        ]
+      ],
+      "truncated": true,
+      "next_cursor": "cursor-a"
+    }
+  },
+  {
+    "name": "range final page",
+    "schema": "range_page",
+    "valid": true,
+    "data": {
+      "session": "session-a",
+      "sheet": "Data",
+      "sheet_id": "sheet-a",
+      "address": "A1:B1",
+      "original_range": "A1:B2",
+      "include": [
+        "values"
+      ],
+      "representation": "json",
+      "values": [
+        [
+          1,
+          2
+        ]
+      ],
+      "truncated": false
+    }
+  },
+  {
+    "name": "truncated cursor required",
+    "schema": "range_page",
+    "valid": false,
+    "data": {
+      "session": "session-a",
+      "sheet": "Data",
+      "sheet_id": "sheet-a",
+      "address": "A1:B1",
+      "original_range": "A1:B2",
+      "include": [
+        "values"
+      ],
+      "representation": "json",
+      "values": [
+        [
+          1,
+          2
+        ]
+      ],
+      "truncated": true
+    }
+  },
+  {
+    "name": "final forbids cursor",
+    "schema": "range_page",
+    "valid": false,
+    "data": {
+      "session": "session-a",
+      "sheet": "Data",
+      "sheet_id": "sheet-a",
+      "address": "A1:B1",
+      "original_range": "A1:B2",
+      "include": [
+        "values"
+      ],
+      "representation": "json",
+      "values": [
+        [
+          1,
+          2
+        ]
+      ],
+      "truncated": false,
+      "next_cursor": "cursor-a"
+    }
+  },
+  {
+    "name": "included values required",
+    "schema": "range_page",
+    "valid": false,
+    "data": {
+      "session": "session-a",
+      "sheet": "Data",
+      "sheet_id": "sheet-a",
+      "address": "A1:B1",
+      "original_range": "A1:B2",
+      "include": [
+        "values"
+      ],
+      "representation": "json",
+      "truncated": true,
+      "next_cursor": "cursor-a"
+    }
+  },
+  {
+    "name": "CSV page",
+    "schema": "range_page",
+    "valid": true,
+    "data": {
+      "session": "session-a",
+      "sheet": "Data",
+      "sheet_id": "sheet-a",
+      "address": "A1:B1",
+      "original_range": "A1:B2",
+      "include": [
+        "values"
+      ],
+      "representation": "csv",
+      "truncated": true,
+      "next_cursor": "cursor-a",
+      "csv": "1,2"
+    }
+  },
+  {
+    "name": "preview with supplied operation id is not started",
+    "schema": "result",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": true,
+      "operation_id": "op-a",
+      "execution_state": "not_started",
+      "mutation_outcome": "not_applied",
+      "recovery": {
+        "state": "unavailable",
+        "reason": "preview-only"
+      },
+      "retry_safe": true,
+      "result": {
+        "requires_confirmation": true,
+        "session": "session-a",
+        "scope": "range",
+        "sheet": "Data",
+        "affected_range": "A1:B2",
+        "summary": "Preview overwrite",
+        "restore_supported": true
+      }
+    }
+  },
+  {
+    "name": "preview must not claim applied",
+    "schema": "result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": true,
+      "operation_id": "op-a",
+      "execution_state": "succeeded",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "unavailable",
+        "reason": "preview-only"
+      },
+      "retry_safe": true,
+      "result": {
+        "requires_confirmation": true,
+        "session": "session-a",
+        "scope": "range",
+        "sheet": "Data",
+        "affected_range": "A1:B2",
+        "summary": "Preview overwrite",
+        "restore_supported": true
+      }
+    }
+  },
+  {
+    "name": "preview without operation id",
+    "schema": "result",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "ok": true,
+      "result": {
+        "requires_confirmation": true,
+        "session": "session-a",
+        "scope": "range",
+        "sheet": "Data",
+        "affected_range": "A1:B2",
+        "summary": "Preview overwrite",
+        "restore_supported": true
+      }
+    }
+  },
+  {
+    "name": "preview requires summary and scope",
+    "schema": "preview",
+    "valid": false,
+    "data": {
+      "requires_confirmation": true,
+      "session": "session-a",
+      "restore_supported": false
+    }
+  },
+  {
+    "name": "script preview bound token contract",
+    "schema": "preview",
+    "valid": true,
+    "data": {
+      "requires_confirmation": true,
+      "session": "session-a",
+      "scope": "workbook",
+      "summary": "Unknown script effects",
+      "restore_supported": false,
+      "code_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "effects": "unknown",
+      "confirmation_token": "confirmed"
+    }
+  },
+  {
+    "name": "script preview forbids rollback promise",
+    "schema": "preview",
+    "valid": false,
+    "data": {
+      "requires_confirmation": true,
+      "session": "session-a",
+      "scope": "workbook",
+      "summary": "Unknown script effects",
+      "restore_supported": true,
+      "code_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "effects": "unknown",
+      "confirmation_token": "confirmed"
+    }
+  },
+  {
+    "name": "terminal missing body must be marked expired",
+    "schema": "operation_status",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "session": "session-a",
+      "tool": "set_range",
+      "execution_state": "succeeded",
+      "mutation_outcome": "applied",
+      "recovery": {
+        "state": "ready",
+        "snapshot_id": "snap-a",
+        "restore_token": "token"
+      },
+      "retry_safe": false,
+      "result_available": false,
+      "result_expired": false
+    }
+  },
+  {
+    "name": "chart update uses source range not generic range",
+    "schema": "tool_modify_object",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "object_type": "chart",
+      "action": "update",
+      "sheet": "Data",
+      "name": "Chart1",
+      "range": "A1:B2"
+    }
+  },
+  {
+    "name": "chart create requires explicit type",
+    "schema": "tool_modify_object",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "object_type": "chart",
+      "action": "create",
+      "sheet": "Data",
+      "name": "Chart1",
+      "source_range": "Data!A1:B2"
+    }
+  },
+  {
+    "name": "pivot cannot smuggle formatting",
+    "schema": "tool_modify_object",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "object_type": "pivot_table",
+      "action": "update",
+      "sheet": "Data",
+      "name": "Pivot1",
+      "format": {
+        "font": {
+          "bold": true
+        }
+      }
+    }
+  },
+  {
+    "name": "delivery acknowledgement",
+    "schema": "acknowledgement",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a",
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "acknowledgement rejects unknown major",
+    "schema": "acknowledgement",
+    "valid": false,
+    "data": {
+      "version": "2.0.0",
+      "id": "req-a",
+      "session": "session-a",
+      "nonce": "nonce-a",
+      "delivery_id": "delivery-a"
+    }
+  },
+  {
+    "name": "heartbeat stream control",
+    "schema": "stream_control",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "type": "heartbeat"
+    }
+  },
+  {
+    "name": "stream control rejects unknown type",
+    "schema": "stream_control",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "type": "command"
+    }
+  },
+  {
+    "name": "relay client registration",
+    "schema": "client_registration",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "client_connection_id": "client-a"
+    }
+  },
+  {
+    "name": "client registration rejects caller metadata",
+    "schema": "client_registration",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "client_connection_id": "client-a",
+      "selected_session": "session-a"
+    }
+  }
+]

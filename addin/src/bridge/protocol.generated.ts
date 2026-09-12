@@ -1,0 +1,557 @@
+/* This file is generated from shared/schemas/protocol.json. Do not edit it directly. */
+
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "identifier".
+ */
+export type Identifier = string;
+/**
+ * Opaque token. Validating shape does not validate signature, binding, readiness, or expiry.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "token".
+ */
+export type Token = string;
+/**
+ * Version1.0.0 initially; unknown major versions are rejected.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "version".
+ */
+export type Version = string;
+/**
+ * Unqualified A1 cell. Excel grid bounds are checked by the range adapter.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "cell".
+ */
+export type Cell = string;
+/**
+ * Unqualified rectangular A1 address; geometry and grid bounds require semantic validation.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "range".
+ */
+export type Range = string;
+/**
+ * A1 source, optionally sheet-qualified; never an external workbook/file reference. Adapter resolves geometry.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "source_range".
+ */
+export type SourceRange = string;
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "scalar".
+ */
+export type Scalar = string | number | boolean | null;
+/**
+ * @minItems 1
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "values".
+ */
+export type Values = [[Scalar, ...Scalar[]], ...[Scalar, ...Scalar[]][]];
+/**
+ * @minItems 1
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "formulas".
+ */
+export type Formulas = [[string | null, ...(string | null)[]], ...[string | null, ...(string | null)[]][]];
+/**
+ * @minItems 1
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "number_formats".
+ */
+export type NumberFormats = [[string, ...string[]], ...[string, ...string[]][]];
+/**
+ * @minItems 1
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "include".
+ */
+export type Include = [
+  "values" | "formulas" | "number_formats" | "formatting",
+  ...("values" | "formulas" | "number_formats" | "formatting")[]
+];
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "recovery".
+ */
+export type Recovery = {
+  [k: string]: unknown | undefined;
+} & {
+  state: "unavailable" | "pending" | "ready" | "blocked" | "restored";
+  snapshot_id?: Identifier;
+  restore_token?: Token;
+  reason?: string;
+};
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "execution_state".
+ */
+export type ExecutionState = "not_started" | "running" | "succeeded" | "failed" | "unknown";
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "mutation_outcome".
+ */
+export type MutationOutcome = "not_applied" | "applied" | "unknown";
+/**
+ * Read a rectangular range; repeat original bound parameters with cursor. Limits configured on host; cursor is opaque, never a snapshot.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_get_range".
+ */
+export type ToolGetRange = {
+  [k: string]: unknown | undefined;
+} & {
+  session?: Identifier;
+  sheet: string;
+  range: Range;
+  include?: Include;
+  representation?: "json" | "csv";
+  cursor?: Token;
+};
+/**
+ * Write supplied properties. Matrices must match the target independently; null formula slots preserve value-path selection. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: small writes execute.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_set_range".
+ */
+export type ToolSetRange = ToolSetRange1 & {
+  session?: Identifier;
+  operation_id: Identifier;
+  force?: boolean;
+  sheet: string;
+  range: Range;
+  values?: Values;
+  formulas?: Formulas;
+  number_formats?: NumberFormats;
+  format?: Format;
+};
+export type ToolSetRange1 = {
+  [k: string]: unknown | undefined;
+};
+/**
+ * Modify an explicitly named sheet. Delete without force is preview; other actions execute.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_modify_sheet".
+ */
+export type ToolModifySheet = {
+  [k: string]: unknown | undefined;
+} & {
+  session?: Identifier;
+  operation_id?: Identifier;
+  force?: boolean;
+  action: "create" | "rename" | "delete" | "activate" | "hide" | "unhide";
+  name: string;
+  new_name?: string;
+  activate?: boolean;
+};
+/**
+ * Native row/column and view operations. Row/column actions use starting row/column plus count. freeze_panes uses the first unfrozen cell via range.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_modify_structure".
+ */
+export type ToolModifyStructure = {
+  [k: string]: unknown | undefined;
+} & {
+  session?: Identifier;
+  operation_id?: Identifier;
+  force?: boolean;
+  action:
+    | "insert_rows"
+    | "delete_rows"
+    | "insert_columns"
+    | "delete_columns"
+    | "hide_rows"
+    | "unhide_rows"
+    | "hide_columns"
+    | "unhide_columns"
+    | "set_row_height"
+    | "set_column_width"
+    | "autofit_rows"
+    | "autofit_columns"
+    | "freeze_panes"
+    | "unfreeze_panes"
+    | "merge"
+    | "unmerge";
+  sheet: string;
+  row?: number;
+  column?: string;
+  count?: number;
+  height?: number;
+  width?: number;
+  range?: Range;
+};
+/**
+ * Operate on a supported object capability. Chart update handles source/type/title/position/size; pivot update handles source. Availability and type-specific rule settings validated by adapter before execution.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_modify_object".
+ */
+export type ToolModifyObject = {
+  [k: string]: unknown | undefined;
+} & {
+  session?: Identifier;
+  operation_id?: Identifier;
+  force?: boolean;
+  object_type: "table" | "chart" | "pivot_table" | "named_range" | "conditional_format" | "data_validation";
+  action: "list" | "create" | "update" | "delete" | "inspect" | "refresh";
+  sheet: string;
+  name?: string;
+  source_range?: SourceRange;
+  range?: Range;
+  chart_type?: string;
+  title?: string;
+  left?: number;
+  top?: number;
+  width?: number;
+  height?: number;
+  has_headers?: boolean;
+  formula?: string;
+  rule?: ObjectRule;
+  format?: Format;
+};
+/**
+ * Bounded workbook search; continuation must preserve query/type/scope.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_find".
+ */
+export type ToolFind = {
+  [k: string]: unknown | undefined;
+} & {
+  session?: Identifier;
+  type: "value" | "formula" | "sheet" | "named_range" | "table" | "chart" | "format" | "error";
+  query: string;
+  scope?: "workbook" | "sheet";
+  sheet?: string;
+  cursor?: Token;
+};
+/**
+ * Restricted Office.js fallback. Default preview never runs code. Execution requires force=true, operation_id and bound confirmation_token. Budgets:64KiB UTF-8 source,10000AST nodes/depth64,100000steps,1000iterations/hostcalls,10000cells,4MiB local data,1MiB result and10s deadline; arguments cannot disable budgets.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_execute_officejs".
+ */
+export type ToolExecuteOfficejs = {
+  [k: string]: unknown | undefined;
+} & {
+  session?: Identifier;
+  operation_id?: Identifier;
+  force?: boolean;
+  code: string;
+  confirmation_token?: Token;
+};
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "command".
+ */
+export type Command = {
+  [k: string]: unknown | undefined;
+} & {
+  version: Version;
+  id: Identifier;
+  session: Identifier;
+  tool:
+    | "get_workbook_context"
+    | "get_selection"
+    | "get_range"
+    | "set_range"
+    | "copy_range"
+    | "modify_sheet"
+    | "modify_structure"
+    | "modify_object"
+    | "find"
+    | "inspect_formula"
+    | "recalculate"
+    | "execute_officejs"
+    | "restore_operation";
+  arguments: {
+    [k: string]: unknown | undefined;
+  };
+  nonce: Identifier;
+  delivery_id: Identifier;
+  operation_id?: Identifier;
+  client_connection_id?: Identifier;
+};
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "relay_command".
+ */
+export type RelayCommand = Command & {
+  [k: string]: unknown | undefined;
+};
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "result".
+ */
+export type Result = {
+  [k: string]: unknown | undefined;
+};
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "operation_status".
+ */
+export type OperationStatus = {
+  [k: string]: unknown | undefined;
+};
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "range_page".
+ */
+export type RangePage = {
+  [k: string]: unknown | undefined;
+};
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "preview".
+ */
+export type Preview = {
+  [k: string]: unknown | undefined;
+} & {
+  requires_confirmation: true;
+  session: Identifier;
+  scope: "workbook" | "sheet" | "range" | "object";
+  sheet?: string;
+  affected_range?: string;
+  affected_object?: string;
+  summary: string;
+  restore_supported: boolean;
+  code_hash?: string;
+  effects?: "unknown";
+  confirmation_token?: Token;
+};
+
+/**
+ * Canonical wire and public input schemas. Runtime host readiness, token cryptography, Office capabilities and target geometry are checked separately.
+ */
+export interface ExcelLiveMCPProtocolV1 {
+  [k: string]: unknown | undefined;
+}
+/**
+ * Add-in acknowledgement for exactly one current delivery.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "acknowledgement".
+ */
+export interface Acknowledgement {
+  version: Version;
+  id: Identifier;
+  session: Identifier;
+  nonce: Identifier;
+  delivery_id: Identifier;
+  operation_id?: Identifier;
+}
+/**
+ * Relay-owned SSE control event; command events use the command envelope directly.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "stream_control".
+ */
+export interface StreamControl {
+  version: Version;
+  type: "ready" | "heartbeat";
+}
+/**
+ * Authenticated relay-issued identity for one MCP stdio connection.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "client_registration".
+ */
+export interface ClientRegistration {
+  version: Version;
+  client_connection_id: Identifier;
+}
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "border".
+ */
+export interface Border {
+  edge: "top" | "bottom" | "left" | "right" | "inside_horizontal" | "inside_vertical" | "diagonal_down" | "diagonal_up";
+  style?: string;
+  color?: string;
+  weight?: "hairline" | "thin" | "medium" | "thick";
+}
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "font".
+ */
+export interface Font {
+  name?: string;
+  size?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: "none" | "single" | "double" | "single_accountant" | "double_accountant";
+  color?: string;
+}
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "format".
+ */
+export interface Format {
+  font?: Font;
+  fill?: string;
+  number_format?: string;
+  horizontal_alignment?:
+    "general" | "left" | "center" | "right" | "fill" | "justify" | "center_across_selection" | "distributed";
+  vertical_alignment?: "top" | "center" | "bottom" | "justify" | "distributed";
+  wrap_text?: boolean;
+  /**
+   * @minItems 1
+   */
+  borders?: [Border, ...Border[]];
+  row_height?: number;
+  column_width?: number;
+  autofit_rows?: boolean;
+  autofit_columns?: boolean;
+}
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "location".
+ */
+export interface Location {
+  sheet: string;
+  range: Range;
+}
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "error".
+ */
+export interface Error {
+  code:
+    | "WORKBOOK_NOT_CONNECTED"
+    | "WORKBOOK_NOT_FOUND"
+    | "SHEET_NOT_FOUND"
+    | "RANGE_INVALID"
+    | "OBJECT_NOT_FOUND"
+    | "API_NOT_SUPPORTED"
+    | "OFFICEJS_ERROR"
+    | "TIMEOUT"
+    | "SESSION_DISCONNECTED"
+    | "DESTRUCTIVE_CONFIRMATION_REQUIRED"
+    | "OPERATION_OUTCOME_UNKNOWN"
+    | "OPERATION_ID_CONFLICT"
+    | "OPERATION_NOT_FOUND"
+    | "RESTORE_CONFLICT"
+    | "RESTORE_NOT_READY"
+    | "RESTORE_KEY_UNAVAILABLE"
+    | "OFFICEJS_UNSUPPORTED_SYNTAX"
+    | "OFFICEJS_POLICY_VIOLATION"
+    | "SCRIPT_BUDGET_EXCEEDED"
+    | "CELL_TOO_LARGE"
+    | "CURSOR_INVALID"
+    | "CURSOR_EXPIRED"
+    | "INVALID_ARGUMENTS"
+    | "PROTOCOL_VERSION_UNSUPPORTED"
+    | "UNKNOWN_TOOL"
+    | "INVALID_RESULT";
+  message: string;
+  details?: unknown;
+}
+/**
+ * List active workbook sessions; relay-local, no Excel execution.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_list_workbooks".
+ */
+export interface ToolListWorkbooks {}
+/**
+ * Select a workbook for this MCP connection only; relay-local.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_switch_workbook".
+ */
+export interface ToolSwitchWorkbook {
+  session: Identifier;
+}
+/**
+ * Query saved operation outcome/recovery independently of current workbook selection. Never re-executes; OPERATION_NOT_FOUND is not proof of non-execution.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_get_operation_status".
+ */
+export interface ToolGetOperationStatus {
+  operation_id: Identifier;
+}
+/**
+ * Read compact workbook metadata without cell dumps.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_get_workbook_context".
+ */
+export interface ToolGetWorkbookContext {
+  session?: Identifier;
+  include_selection?: boolean;
+  include_objects?: boolean;
+}
+/**
+ * Read current live selection, not a cached selection.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_get_selection".
+ */
+export interface ToolGetSelection {
+  session?: Identifier;
+}
+/**
+ * Native Excel range copy with relative references.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_copy_range".
+ */
+export interface ToolCopyRange {
+  session?: Identifier;
+  operation_id: Identifier;
+  force?: boolean;
+  source: Location;
+  destination: Location;
+  mode?: "all" | "values" | "formulas" | "formats";
+}
+/**
+ * Type-specific JSON settings for conditional formatting or data validation, validated by the capability adapter before execution. No executable callbacks or host objects.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "object_rule".
+ */
+export interface ObjectRule {
+  [k: string]: unknown | undefined;
+}
+/**
+ * Inspect a formula with capability-aware dependency metadata.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_inspect_formula".
+ */
+export interface ToolInspectFormula {
+  session?: Identifier;
+  sheet: string;
+  cell: Cell;
+}
+/**
+ * Recalculate through Excel. Operation id protects state-changing execution from automatic retries.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_recalculate".
+ */
+export interface ToolRecalculate {
+  session?: Identifier;
+  operation_id: Identifier;
+  mode?: "workbook" | "full";
+}
+/**
+ * Restore only a ready, verified, non-conflicting snapshot. Token alone does not prove readiness.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_restore_operation".
+ */
+export interface ToolRestoreOperation {
+  session?: Identifier;
+  operation_id: Identifier;
+  restore_token: Token;
+}

@@ -1,0 +1,90 @@
+package sessions
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"excel-mcp/internal/operations"
+	"excel-mcp/internal/relay"
+)
+
+// TransportBackend adapts Registry to relay.TransportBackend without moving
+// HTTP concerns into the session state machine.
+type TransportBackend struct {
+	Registry *Registry
+}
+
+func (backend TransportBackend) NextDelivery(ctx context.Context, sessionID relay.SessionID, connectionID string) (relay.TransportDelivery, error) {
+	if backend.Registry == nil {
+		return relay.TransportDelivery{}, relay.ErrTransportUnavailable
+	}
+	delivery, err := backend.Registry.Next(ctx, sessionID, ConnectionID(connectionID))
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return relay.TransportDelivery{}, err
+		}
+		return relay.TransportDelivery{}, mapTransportError(err)
+	}
+	return relay.TransportDelivery{Snapshot: delivery.Snapshot, Payload: delivery.Payload}, nil
+}
+
+func (backend TransportBackend) AcknowledgeDelivery(correlation relay.Correlation) error {
+	if backend.Registry == nil {
+		return relay.ErrTransportUnavailable
+	}
+	return mapTransportError(backend.Registry.Acknowledge(correlation))
+}
+
+func (backend TransportBackend) CompleteDelivery(correlation relay.Correlation, completion relay.Completion, payload []byte, recovery relay.TransportRecovery) (relay.CompletionDisposition, error) {
+	if backend.Registry == nil {
+		return "", relay.ErrTransportUnavailable
+	}
+	operationRecovery := operations.Recovery{
+		State:        recovery.State,
+		SnapshotID:   recovery.SnapshotID,
+		RestoreToken: recovery.RestoreToken,
+		Reason:       recovery.Reason,
+	}
+	disposition, err := backend.Registry.CompleteWithRecovery(correlation, completion, payload, operationRecovery)
+	if errors.Is(err, ErrRequestNotFound) && correlation.OperationID != "" {
+		disposition, err = backend.Registry.CompleteRecoveredOperation(correlation, completion, payload, operationRecovery)
+	}
+	if err != nil {
+		return "", mapTransportError(err)
+	}
+	return disposition, nil
+}
+
+func (backend TransportBackend) DisconnectStream(sessionID relay.SessionID, connectionID string) error {
+	if backend.Registry == nil {
+		return relay.ErrTransportUnavailable
+	}
+	return mapTransportError(backend.Registry.Disconnect(sessionID, ConnectionID(connectionID)))
+}
+
+func mapTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, ErrRequestNotFound), errors.Is(err, ErrSessionNotFound), errors.Is(err, operations.ErrOperationNotFound):
+		return fmt.Errorf("%w: %v", relay.ErrTransportNotFound, err)
+	case errors.Is(err, ErrSessionDisconnected):
+		return fmt.Errorf("%w: %v", relay.ErrTransportDisconnected, err)
+	case errors.Is(err, ErrRequestExpired):
+		return fmt.Errorf("%w: %v", context.DeadlineExceeded, err)
+	case errors.Is(err, relay.ErrInvalidCorrelation),
+		errors.Is(err, relay.ErrCorrelationMismatch),
+		errors.Is(err, relay.ErrStaleAcknowledgement),
+		errors.Is(err, relay.ErrStaleCompletion),
+		errors.Is(err, relay.ErrConflictingCompletion),
+		errors.Is(err, relay.ErrInvalidCompletion),
+		errors.Is(err, operations.ErrInvalidIdentity),
+		errors.Is(err, operations.ErrOperationConflict),
+		errors.Is(err, operations.ErrCompletionConflict):
+		return fmt.Errorf("%w: %v", relay.ErrTransportConflict, err)
+	default:
+		return fmt.Errorf("%w: %v", relay.ErrTransportUnavailable, err)
+	}
+}

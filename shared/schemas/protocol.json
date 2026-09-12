@@ -1,0 +1,3658 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://excel-live-mcp.local/schemas/v1/protocol.json",
+  "title": "Excel Live MCP Protocol v1",
+  "description": "Canonical wire and public input schemas. Runtime host readiness, token cryptography, Office capabilities and target geometry are checked separately.",
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+    },
+    "token": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Opaque token. Validating shape does not validate signature, binding, readiness, or expiry."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+      "description": "Version1.0.0 initially; unknown major versions are rejected."
+    },
+    "acknowledgement": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "nonce": {
+          "$ref": "#/$defs/identifier"
+        },
+        "delivery_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        }
+      },
+      "required": [
+        "version",
+        "id",
+        "session",
+        "nonce",
+        "delivery_id"
+      ],
+      "description": "Add-in acknowledgement for exactly one current delivery."
+    },
+    "stream_control": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "ready",
+            "heartbeat"
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "type"
+      ],
+      "description": "Relay-owned SSE control event; command events use the command envelope directly."
+    },
+    "client_registration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "client_connection_id": {
+          "$ref": "#/$defs/identifier"
+        }
+      },
+      "required": [
+        "version",
+        "client_connection_id"
+      ],
+      "description": "Authenticated relay-issued identity for one MCP stdio connection."
+    },
+    "cell": {
+      "type": "string",
+      "pattern": "^\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6}$",
+      "description": "Unqualified A1 cell. Excel grid bounds are checked by the range adapter."
+    },
+    "range": {
+      "type": "string",
+      "pattern": "^\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6}(?::\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6})?$",
+      "description": "Unqualified rectangular A1 address; geometry and grid bounds require semantic validation."
+    },
+    "source_range": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A1 source, optionally sheet-qualified; never an external workbook/file reference. Adapter resolves geometry."
+    },
+    "scalar": {
+      "type": [
+        "string",
+        "number",
+        "boolean",
+        "null"
+      ]
+    },
+    "values": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "$ref": "#/$defs/scalar"
+        }
+      }
+    },
+    "formulas": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^="
+        }
+      }
+    },
+    "number_formats": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "include": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "enum": [
+          "values",
+          "formulas",
+          "number_formats",
+          "formatting"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "border": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "edge": {
+          "type": "string",
+          "enum": [
+            "top",
+            "bottom",
+            "left",
+            "right",
+            "inside_horizontal",
+            "inside_vertical",
+            "diagonal_down",
+            "diagonal_up"
+          ]
+        },
+        "style": {
+          "type": "string",
+          "minLength": 1
+        },
+        "color": {
+          "type": "string",
+          "minLength": 1
+        },
+        "weight": {
+          "type": "string",
+          "enum": [
+            "hairline",
+            "thin",
+            "medium",
+            "thick"
+          ]
+        }
+      },
+      "required": [
+        "edge"
+      ]
+    },
+    "font": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "size": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "bold": {
+          "type": "boolean"
+        },
+        "italic": {
+          "type": "boolean"
+        },
+        "underline": {
+          "type": "string",
+          "enum": [
+            "none",
+            "single",
+            "double",
+            "single_accountant",
+            "double_accountant"
+          ]
+        },
+        "color": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "minProperties": 1
+    },
+    "format": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "font": {
+          "$ref": "#/$defs/font"
+        },
+        "fill": {
+          "type": "string",
+          "minLength": 1
+        },
+        "number_format": {
+          "type": "string"
+        },
+        "horizontal_alignment": {
+          "type": "string",
+          "enum": [
+            "general",
+            "left",
+            "center",
+            "right",
+            "fill",
+            "justify",
+            "center_across_selection",
+            "distributed"
+          ]
+        },
+        "vertical_alignment": {
+          "type": "string",
+          "enum": [
+            "top",
+            "center",
+            "bottom",
+            "justify",
+            "distributed"
+          ]
+        },
+        "wrap_text": {
+          "type": "boolean"
+        },
+        "borders": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/border"
+          }
+        },
+        "row_height": {
+          "type": "number",
+          "minimum": 0
+        },
+        "column_width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "autofit_rows": {
+          "type": "boolean"
+        },
+        "autofit_columns": {
+          "type": "boolean"
+        }
+      },
+      "minProperties": 1
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "range": {
+          "$ref": "#/$defs/range"
+        }
+      },
+      "required": [
+        "sheet",
+        "range"
+      ]
+    },
+    "recovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "unavailable",
+            "pending",
+            "ready",
+            "blocked",
+            "restored"
+          ]
+        },
+        "snapshot_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "restore_token": {
+          "$ref": "#/$defs/token"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "ready"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "snapshot_id",
+              "restore_token"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "pending"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "snapshot_id",
+              "reason"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "blocked"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "snapshot_id",
+              "reason"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "unavailable"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "reason"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "snapshot_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "restore_token"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "restored"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "snapshot_id"
+            ],
+            "not": {
+              "required": [
+                "restore_token"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "execution_state": {
+      "type": "string",
+      "enum": [
+        "not_started",
+        "running",
+        "succeeded",
+        "failed",
+        "unknown"
+      ]
+    },
+    "mutation_outcome": {
+      "type": "string",
+      "enum": [
+        "not_applied",
+        "applied",
+        "unknown"
+      ]
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "WORKBOOK_NOT_CONNECTED",
+            "WORKBOOK_NOT_FOUND",
+            "SHEET_NOT_FOUND",
+            "RANGE_INVALID",
+            "OBJECT_NOT_FOUND",
+            "API_NOT_SUPPORTED",
+            "OFFICEJS_ERROR",
+            "TIMEOUT",
+            "SESSION_DISCONNECTED",
+            "DESTRUCTIVE_CONFIRMATION_REQUIRED",
+            "OPERATION_OUTCOME_UNKNOWN",
+            "OPERATION_ID_CONFLICT",
+            "OPERATION_NOT_FOUND",
+            "RESTORE_CONFLICT",
+            "RESTORE_NOT_READY",
+            "RESTORE_KEY_UNAVAILABLE",
+            "OFFICEJS_UNSUPPORTED_SYNTAX",
+            "OFFICEJS_POLICY_VIOLATION",
+            "SCRIPT_BUDGET_EXCEEDED",
+            "CELL_TOO_LARGE",
+            "CURSOR_INVALID",
+            "CURSOR_EXPIRED",
+            "INVALID_ARGUMENTS",
+            "PROTOCOL_VERSION_UNSUPPORTED",
+            "UNKNOWN_TOOL",
+            "INVALID_RESULT"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "details": {}
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "tool_list_workbooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {},
+      "description": "List active workbook sessions; relay-local, no Excel execution."
+    },
+    "tool_switch_workbook": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "description": "Select a workbook for this MCP connection only; relay-local."
+    },
+    "tool_get_operation_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        }
+      },
+      "required": [
+        "operation_id"
+      ],
+      "description": "Query saved operation outcome/recovery independently of current workbook selection. Never re-executes; OPERATION_NOT_FOUND is not proof of non-execution."
+    },
+    "tool_get_workbook_context": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "include_selection": {
+          "type": "boolean",
+          "default": true
+        },
+        "include_objects": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "description": "Read compact workbook metadata without cell dumps."
+    },
+    "tool_get_selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        }
+      },
+      "description": "Read current live selection, not a cached selection."
+    },
+    "tool_get_range": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "range": {
+          "$ref": "#/$defs/range"
+        },
+        "include": {
+          "$ref": "#/$defs/include"
+        },
+        "representation": {
+          "type": "string",
+          "enum": [
+            "json",
+            "csv"
+          ],
+          "default": "json"
+        },
+        "cursor": {
+          "$ref": "#/$defs/token"
+        }
+      },
+      "required": [
+        "sheet",
+        "range"
+      ],
+      "description": "Read a rectangular range; repeat original bound parameters with cursor. Limits configured on host; cursor is opaque, never a snapshot.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "representation": {
+                "const": "csv"
+              }
+            },
+            "required": [
+              "representation"
+            ]
+          },
+          "then": {
+            "required": [
+              "include"
+            ],
+            "properties": {
+              "include": {
+                "const": [
+                  "values"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "tool_set_range": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "force": {
+          "type": "boolean",
+          "default": false
+        },
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "range": {
+          "$ref": "#/$defs/range"
+        },
+        "values": {
+          "$ref": "#/$defs/values"
+        },
+        "formulas": {
+          "$ref": "#/$defs/formulas"
+        },
+        "number_formats": {
+          "$ref": "#/$defs/number_formats"
+        },
+        "format": {
+          "$ref": "#/$defs/format"
+        }
+      },
+      "required": [
+        "sheet",
+        "range",
+        "operation_id"
+      ],
+      "description": "Write supplied properties. Matrices must match the target independently; null formula slots preserve value-path selection. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: small writes execute.",
+      "anyOf": [
+        {
+          "required": [
+            "values"
+          ]
+        },
+        {
+          "required": [
+            "formulas"
+          ]
+        },
+        {
+          "required": [
+            "number_formats"
+          ]
+        },
+        {
+          "required": [
+            "format"
+          ]
+        }
+      ]
+    },
+    "tool_copy_range": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "force": {
+          "type": "boolean",
+          "default": false
+        },
+        "source": {
+          "$ref": "#/$defs/location"
+        },
+        "destination": {
+          "$ref": "#/$defs/location"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "all",
+            "values",
+            "formulas",
+            "formats"
+          ],
+          "default": "all"
+        }
+      },
+      "required": [
+        "source",
+        "destination",
+        "operation_id"
+      ],
+      "description": "Native Excel range copy with relative references."
+    },
+    "tool_modify_sheet": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "force": {
+          "type": "boolean",
+          "default": false
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "rename",
+            "delete",
+            "activate",
+            "hide",
+            "unhide"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "new_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "activate": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action",
+        "name"
+      ],
+      "description": "Modify an explicitly named sheet. Delete without force is preview; other actions execute.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "rename"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "new_name"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "new_name"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "create"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {},
+          "else": {
+            "not": {
+              "required": [
+                "activate"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "create",
+                      "rename",
+                      "activate",
+                      "hide",
+                      "unhide"
+                    ]
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              },
+              {
+                "properties": {
+                  "force": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "force"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "operation_id"
+            ]
+          }
+        }
+      ]
+    },
+    "tool_modify_structure": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "force": {
+          "type": "boolean",
+          "default": false
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "insert_rows",
+            "delete_rows",
+            "insert_columns",
+            "delete_columns",
+            "hide_rows",
+            "unhide_rows",
+            "hide_columns",
+            "unhide_columns",
+            "set_row_height",
+            "set_column_width",
+            "autofit_rows",
+            "autofit_columns",
+            "freeze_panes",
+            "unfreeze_panes",
+            "merge",
+            "unmerge"
+          ]
+        },
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "row": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "column": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{1,3}$"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "range": {
+          "$ref": "#/$defs/range"
+        }
+      },
+      "required": [
+        "action",
+        "sheet"
+      ],
+      "description": "Native row/column and view operations. Row/column actions use starting row/column plus count. freeze_panes uses the first unfrozen cell via range.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "insert_rows",
+                  "delete_rows",
+                  "hide_rows",
+                  "unhide_rows",
+                  "set_row_height"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "row",
+              "count"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "row"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "insert_columns",
+                  "delete_columns",
+                  "hide_columns",
+                  "unhide_columns",
+                  "set_column_width"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "column",
+              "count"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "column"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "insert_rows",
+                  "delete_rows",
+                  "hide_rows",
+                  "unhide_rows",
+                  "set_row_height",
+                  "insert_columns",
+                  "delete_columns",
+                  "hide_columns",
+                  "unhide_columns",
+                  "set_column_width"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {},
+          "else": {
+            "not": {
+              "required": [
+                "count"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "set_row_height"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "height"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "height"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "set_column_width"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "width"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "width"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "autofit_rows",
+                  "autofit_columns",
+                  "freeze_panes",
+                  "merge",
+                  "unmerge"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "range"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "range"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "insert_rows",
+                      "insert_columns",
+                      "hide_rows",
+                      "unhide_rows",
+                      "hide_columns",
+                      "unhide_columns",
+                      "set_row_height",
+                      "set_column_width",
+                      "autofit_rows",
+                      "autofit_columns",
+                      "freeze_panes",
+                      "unfreeze_panes",
+                      "merge",
+                      "unmerge"
+                    ]
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              },
+              {
+                "properties": {
+                  "force": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "force"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "operation_id"
+            ]
+          }
+        }
+      ]
+    },
+    "object_rule": {
+      "type": "object",
+      "minProperties": 1,
+      "description": "Type-specific JSON settings for conditional formatting or data validation, validated by the capability adapter before execution. No executable callbacks or host objects."
+    },
+    "tool_modify_object": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "force": {
+          "type": "boolean",
+          "default": false
+        },
+        "object_type": {
+          "type": "string",
+          "enum": [
+            "table",
+            "chart",
+            "pivot_table",
+            "named_range",
+            "conditional_format",
+            "data_validation"
+          ]
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "list",
+            "create",
+            "update",
+            "delete",
+            "inspect",
+            "refresh"
+          ]
+        },
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_range": {
+          "$ref": "#/$defs/source_range"
+        },
+        "range": {
+          "$ref": "#/$defs/range"
+        },
+        "chart_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "left": {
+          "type": "number",
+          "minimum": 0
+        },
+        "top": {
+          "type": "number",
+          "minimum": 0
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "has_headers": {
+          "type": "boolean"
+        },
+        "formula": {
+          "type": "string"
+        },
+        "rule": {
+          "$ref": "#/$defs/object_rule"
+        },
+        "format": {
+          "$ref": "#/$defs/format"
+        }
+      },
+      "required": [
+        "object_type",
+        "action",
+        "sheet"
+      ],
+      "description": "Operate on a supported object capability. Chart update handles source/type/title/position/size; pivot update handles source. Availability and type-specific rule settings validated by adapter before execution.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "update",
+                  "delete",
+                  "inspect",
+                  "refresh"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "create"
+              },
+              "object_type": {
+                "enum": [
+                  "table",
+                  "chart",
+                  "pivot_table"
+                ]
+              }
+            },
+            "required": [
+              "action",
+              "object_type"
+            ]
+          },
+          "then": {
+            "required": [
+              "name",
+              "source_range"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "create"
+              },
+              "object_type": {
+                "const": "named_range"
+              }
+            },
+            "required": [
+              "action",
+              "object_type"
+            ]
+          },
+          "then": {
+            "required": [
+              "name"
+            ],
+            "oneOf": [
+              {
+                "required": [
+                  "range"
+                ]
+              },
+              {
+                "required": [
+                  "formula"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "create"
+              },
+              "object_type": {
+                "enum": [
+                  "conditional_format",
+                  "data_validation"
+                ]
+              }
+            },
+            "required": [
+              "action",
+              "object_type"
+            ]
+          },
+          "then": {
+            "required": [
+              "range",
+              "rule"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "inspect",
+                  "refresh"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "object_type": {
+                "const": "pivot_table"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "create",
+                      "update",
+                      "refresh"
+                    ]
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              },
+              {
+                "properties": {
+                  "action": {
+                    "const": "delete"
+                  },
+                  "force": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "action",
+                  "force"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "operation_id"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "update"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "source_range"
+                ]
+              },
+              {
+                "required": [
+                  "range"
+                ]
+              },
+              {
+                "required": [
+                  "chart_type"
+                ]
+              },
+              {
+                "required": [
+                  "title"
+                ]
+              },
+              {
+                "required": [
+                  "left"
+                ]
+              },
+              {
+                "required": [
+                  "top"
+                ]
+              },
+              {
+                "required": [
+                  "width"
+                ]
+              },
+              {
+                "required": [
+                  "height"
+                ]
+              },
+              {
+                "required": [
+                  "has_headers"
+                ]
+              },
+              {
+                "required": [
+                  "formula"
+                ]
+              },
+              {
+                "required": [
+                  "rule"
+                ]
+              },
+              {
+                "required": [
+                  "format"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "object_type": {
+                "const": "chart"
+              }
+            },
+            "required": [
+              "object_type"
+            ]
+          },
+          "then": {},
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "chart_type"
+                  ]
+                },
+                {
+                  "required": [
+                    "title"
+                  ]
+                },
+                {
+                  "required": [
+                    "left"
+                  ]
+                },
+                {
+                  "required": [
+                    "top"
+                  ]
+                },
+                {
+                  "required": [
+                    "width"
+                  ]
+                },
+                {
+                  "required": [
+                    "height"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "list",
+                  "inspect",
+                  "delete",
+                  "refresh"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "source_range"
+                  ]
+                },
+                {
+                  "required": [
+                    "range"
+                  ]
+                },
+                {
+                  "required": [
+                    "chart_type"
+                  ]
+                },
+                {
+                  "required": [
+                    "title"
+                  ]
+                },
+                {
+                  "required": [
+                    "left"
+                  ]
+                },
+                {
+                  "required": [
+                    "top"
+                  ]
+                },
+                {
+                  "required": [
+                    "width"
+                  ]
+                },
+                {
+                  "required": [
+                    "height"
+                  ]
+                },
+                {
+                  "required": [
+                    "has_headers"
+                  ]
+                },
+                {
+                  "required": [
+                    "formula"
+                  ]
+                },
+                {
+                  "required": [
+                    "rule"
+                  ]
+                },
+                {
+                  "required": [
+                    "format"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "object_type": {
+                "const": "chart"
+              }
+            },
+            "required": [
+              "object_type"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "has_headers"
+                  ]
+                },
+                {
+                  "required": [
+                    "format"
+                  ]
+                },
+                {
+                  "required": [
+                    "range"
+                  ]
+                },
+                {
+                  "required": [
+                    "formula"
+                  ]
+                },
+                {
+                  "required": [
+                    "rule"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "object_type": {
+                "const": "table"
+              }
+            },
+            "required": [
+              "object_type"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "chart_type"
+                  ]
+                },
+                {
+                  "required": [
+                    "title"
+                  ]
+                },
+                {
+                  "required": [
+                    "left"
+                  ]
+                },
+                {
+                  "required": [
+                    "top"
+                  ]
+                },
+                {
+                  "required": [
+                    "width"
+                  ]
+                },
+                {
+                  "required": [
+                    "height"
+                  ]
+                },
+                {
+                  "required": [
+                    "range"
+                  ]
+                },
+                {
+                  "required": [
+                    "formula"
+                  ]
+                },
+                {
+                  "required": [
+                    "rule"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "object_type": {
+                "const": "pivot_table"
+              }
+            },
+            "required": [
+              "object_type"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "chart_type"
+                  ]
+                },
+                {
+                  "required": [
+                    "title"
+                  ]
+                },
+                {
+                  "required": [
+                    "left"
+                  ]
+                },
+                {
+                  "required": [
+                    "top"
+                  ]
+                },
+                {
+                  "required": [
+                    "width"
+                  ]
+                },
+                {
+                  "required": [
+                    "height"
+                  ]
+                },
+                {
+                  "required": [
+                    "has_headers"
+                  ]
+                },
+                {
+                  "required": [
+                    "format"
+                  ]
+                },
+                {
+                  "required": [
+                    "range"
+                  ]
+                },
+                {
+                  "required": [
+                    "formula"
+                  ]
+                },
+                {
+                  "required": [
+                    "rule"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "object_type": {
+                "const": "named_range"
+              }
+            },
+            "required": [
+              "object_type"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "source_range"
+                  ]
+                },
+                {
+                  "required": [
+                    "chart_type"
+                  ]
+                },
+                {
+                  "required": [
+                    "title"
+                  ]
+                },
+                {
+                  "required": [
+                    "left"
+                  ]
+                },
+                {
+                  "required": [
+                    "top"
+                  ]
+                },
+                {
+                  "required": [
+                    "width"
+                  ]
+                },
+                {
+                  "required": [
+                    "height"
+                  ]
+                },
+                {
+                  "required": [
+                    "has_headers"
+                  ]
+                },
+                {
+                  "required": [
+                    "format"
+                  ]
+                },
+                {
+                  "required": [
+                    "rule"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "object_type": {
+                "const": "conditional_format"
+              }
+            },
+            "required": [
+              "object_type"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "source_range"
+                  ]
+                },
+                {
+                  "required": [
+                    "chart_type"
+                  ]
+                },
+                {
+                  "required": [
+                    "title"
+                  ]
+                },
+                {
+                  "required": [
+                    "left"
+                  ]
+                },
+                {
+                  "required": [
+                    "top"
+                  ]
+                },
+                {
+                  "required": [
+                    "width"
+                  ]
+                },
+                {
+                  "required": [
+                    "height"
+                  ]
+                },
+                {
+                  "required": [
+                    "has_headers"
+                  ]
+                },
+                {
+                  "required": [
+                    "formula"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "object_type": {
+                "const": "data_validation"
+              }
+            },
+            "required": [
+              "object_type"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "source_range"
+                  ]
+                },
+                {
+                  "required": [
+                    "chart_type"
+                  ]
+                },
+                {
+                  "required": [
+                    "title"
+                  ]
+                },
+                {
+                  "required": [
+                    "left"
+                  ]
+                },
+                {
+                  "required": [
+                    "top"
+                  ]
+                },
+                {
+                  "required": [
+                    "width"
+                  ]
+                },
+                {
+                  "required": [
+                    "height"
+                  ]
+                },
+                {
+                  "required": [
+                    "has_headers"
+                  ]
+                },
+                {
+                  "required": [
+                    "format"
+                  ]
+                },
+                {
+                  "required": [
+                    "formula"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "object_type": {
+                "const": "chart"
+              },
+              "action": {
+                "const": "create"
+              }
+            },
+            "required": [
+              "object_type",
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "chart_type"
+            ]
+          }
+        }
+      ]
+    },
+    "tool_find": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "value",
+            "formula",
+            "sheet",
+            "named_range",
+            "table",
+            "chart",
+            "format",
+            "error"
+          ]
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "workbook",
+            "sheet"
+          ],
+          "default": "workbook"
+        },
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cursor": {
+          "$ref": "#/$defs/token"
+        }
+      },
+      "required": [
+        "type",
+        "query"
+      ],
+      "description": "Bounded workbook search; continuation must preserve query/type/scope.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "sheet"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "required": [
+              "sheet"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "sheet"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "tool_inspect_formula": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cell": {
+          "$ref": "#/$defs/cell"
+        }
+      },
+      "required": [
+        "sheet",
+        "cell"
+      ],
+      "description": "Inspect a formula with capability-aware dependency metadata."
+    },
+    "tool_recalculate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "workbook",
+            "full"
+          ],
+          "default": "workbook"
+        }
+      },
+      "required": [
+        "operation_id"
+      ],
+      "description": "Recalculate through Excel. Operation id protects state-changing execution from automatic retries."
+    },
+    "tool_execute_officejs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "force": {
+          "type": "boolean",
+          "default": false
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "confirmation_token": {
+          "$ref": "#/$defs/token"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "description": "Restricted Office.js fallback. Default preview never runs code. Execution requires force=true, operation_id and bound confirmation_token. Budgets:64KiB UTF-8 source,10000AST nodes/depth64,100000steps,1000iterations/hostcalls,10000cells,4MiB local data,1MiB result and10s deadline; arguments cannot disable budgets.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "force": {
+                "const": true
+              }
+            },
+            "required": [
+              "force"
+            ]
+          },
+          "then": {
+            "required": [
+              "operation_id",
+              "confirmation_token"
+            ]
+          }
+        }
+      ]
+    },
+    "tool_restore_operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "restore_token": {
+          "$ref": "#/$defs/token"
+        }
+      },
+      "required": [
+        "operation_id",
+        "restore_token"
+      ],
+      "description": "Restore only a ready, verified, non-conflicting snapshot. Token alone does not prove readiness."
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "tool": {
+          "type": "string",
+          "enum": [
+            "get_workbook_context",
+            "get_selection",
+            "get_range",
+            "set_range",
+            "copy_range",
+            "modify_sheet",
+            "modify_structure",
+            "modify_object",
+            "find",
+            "inspect_formula",
+            "recalculate",
+            "execute_officejs",
+            "restore_operation"
+          ]
+        },
+        "arguments": {
+          "type": "object"
+        },
+        "nonce": {
+          "$ref": "#/$defs/identifier"
+        },
+        "delivery_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "client_connection_id": {
+          "$ref": "#/$defs/identifier"
+        }
+      },
+      "required": [
+        "version",
+        "id",
+        "session",
+        "tool",
+        "arguments",
+        "nonce",
+        "delivery_id"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "get_workbook_context"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_get_workbook_context"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "get_selection"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_get_selection"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "get_range"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_get_range"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "set_range"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_set_range"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "copy_range"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_copy_range"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "modify_sheet"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_modify_sheet"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "modify_structure"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_modify_structure"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "modify_object"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_modify_object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "find"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_find"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "inspect_formula"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_inspect_formula"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "recalculate"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_recalculate"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "execute_officejs"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_execute_officejs"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "restore_operation"
+              }
+            },
+            "required": [
+              "tool"
+            ]
+          },
+          "then": {
+            "properties": {
+              "arguments": {
+                "$ref": "#/$defs/tool_restore_operation"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "arguments": {
+                "required": [
+                  "operation_id"
+                ]
+              }
+            },
+            "required": [
+              "arguments"
+            ]
+          },
+          "then": {
+            "required": [
+              "operation_id"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "operation_id"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "relay_command": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/command"
+        },
+        {
+          "required": [
+            "client_connection_id"
+          ]
+        }
+      ]
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "nonce": {
+          "$ref": "#/$defs/identifier"
+        },
+        "delivery_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "result": {},
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "execution_state": {
+          "$ref": "#/$defs/execution_state"
+        },
+        "mutation_outcome": {
+          "$ref": "#/$defs/mutation_outcome"
+        },
+        "recovery": {
+          "$ref": "#/$defs/recovery"
+        },
+        "retry_safe": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "id",
+        "session",
+        "nonce",
+        "delivery_id",
+        "ok"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ]
+          },
+          "then": {
+            "required": [
+              "result"
+            ],
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "error"
+            ],
+            "not": {
+              "required": [
+                "result"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "operation_id"
+            ]
+          },
+          "then": {
+            "required": [
+              "execution_state",
+              "mutation_outcome",
+              "recovery",
+              "retry_safe"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "mutation_outcome"
+                  ]
+                },
+                {
+                  "required": [
+                    "recovery"
+                  ]
+                },
+                {
+                  "required": [
+                    "retry_safe"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "execution_state": {
+                "const": "not_started"
+              }
+            },
+            "required": [
+              "execution_state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mutation_outcome": {
+                "const": "not_applied"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "operation_id"
+            ],
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "if": {
+              "properties": {
+                "result": {
+                  "type": "object",
+                  "properties": {
+                    "requires_confirmation": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "requires_confirmation"
+                  ]
+                }
+              },
+              "required": [
+                "result"
+              ]
+            },
+            "then": {
+              "properties": {
+                "execution_state": {
+                  "const": "not_started"
+                },
+                "mutation_outcome": {
+                  "const": "not_applied"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "execution_state": {
+                  "const": "succeeded"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "operation_id"
+            ],
+            "properties": {
+              "ok": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "execution_state": {
+                "enum": [
+                  "not_started",
+                  "running",
+                  "failed",
+                  "unknown"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "execution_state": {
+                "const": "unknown"
+              }
+            },
+            "required": [
+              "execution_state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mutation_outcome": {
+                "const": "unknown"
+              },
+              "retry_safe": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "execution_state": {
+                "enum": [
+                  "running",
+                  "succeeded",
+                  "failed"
+                ]
+              }
+            },
+            "required": [
+              "execution_state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "retry_safe": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "const": "OPERATION_OUTCOME_UNKNOWN"
+                  }
+                },
+                "required": [
+                  "code"
+                ]
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          "then": {
+            "required": [
+              "operation_id"
+            ],
+            "properties": {
+              "execution_state": {
+                "const": "unknown"
+              },
+              "mutation_outcome": {
+                "const": "unknown"
+              },
+              "retry_safe": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation_id": {
+                "$ref": "#/$defs/identifier"
+              },
+              "error": {
+                "properties": {
+                  "code": {
+                    "const": "TIMEOUT"
+                  }
+                },
+                "required": [
+                  "code"
+                ]
+              }
+            },
+            "required": [
+              "operation_id",
+              "error"
+            ]
+          },
+          "then": {
+            "properties": {
+              "execution_state": {
+                "const": "not_started"
+              },
+              "mutation_outcome": {
+                "const": "not_applied"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "result": {
+                "type": "object",
+                "properties": {
+                  "requires_confirmation": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "requires_confirmation"
+                ]
+              }
+            },
+            "required": [
+              "result"
+            ]
+          },
+          "then": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "result": {
+                "$ref": "#/$defs/preview"
+              },
+              "execution_state": {
+                "const": "not_started"
+              },
+              "mutation_outcome": {
+                "const": "not_applied"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "operation_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "tool": {
+          "type": "string",
+          "enum": [
+            "get_workbook_context",
+            "get_selection",
+            "get_range",
+            "set_range",
+            "copy_range",
+            "modify_sheet",
+            "modify_structure",
+            "modify_object",
+            "find",
+            "inspect_formula",
+            "recalculate",
+            "execute_officejs",
+            "restore_operation"
+          ]
+        },
+        "execution_state": {
+          "$ref": "#/$defs/execution_state"
+        },
+        "mutation_outcome": {
+          "$ref": "#/$defs/mutation_outcome"
+        },
+        "recovery": {
+          "$ref": "#/$defs/recovery"
+        },
+        "retry_safe": {
+          "type": "boolean"
+        },
+        "result_available": {
+          "type": "boolean"
+        },
+        "result_expired": {
+          "type": "boolean"
+        },
+        "result": {},
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      },
+      "required": [
+        "operation_id",
+        "session",
+        "tool",
+        "execution_state",
+        "mutation_outcome",
+        "recovery",
+        "retry_safe",
+        "result_available",
+        "result_expired"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "result_available": {
+                "const": true
+              }
+            },
+            "required": [
+              "result_available"
+            ]
+          },
+          "then": {
+            "properties": {
+              "result_expired": {
+                "const": false
+              }
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "result"
+                ],
+                "not": {
+                  "required": [
+                    "error"
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "error"
+                ],
+                "not": {
+                  "required": [
+                    "result"
+                  ]
+                }
+              }
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "result"
+                  ]
+                },
+                {
+                  "required": [
+                    "error"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "result_expired": {
+                "const": true
+              }
+            },
+            "required": [
+              "result_expired"
+            ]
+          },
+          "then": {
+            "properties": {
+              "result_available": {
+                "const": false
+              },
+              "execution_state": {
+                "enum": [
+                  "not_started",
+                  "succeeded",
+                  "failed"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "execution_state": {
+                "const": "not_started"
+              }
+            },
+            "required": [
+              "execution_state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mutation_outcome": {
+                "const": "not_applied"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "execution_state": {
+                "const": "unknown"
+              }
+            },
+            "required": [
+              "execution_state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mutation_outcome": {
+                "const": "unknown"
+              },
+              "retry_safe": {
+                "const": false
+              },
+              "result_available": {
+                "const": false
+              },
+              "result_expired": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "execution_state": {
+                "const": "running"
+              }
+            },
+            "required": [
+              "execution_state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "retry_safe": {
+                "const": false
+              },
+              "result_available": {
+                "const": false
+              },
+              "result_expired": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "execution_state": {
+                "enum": [
+                  "succeeded",
+                  "failed"
+                ]
+              }
+            },
+            "required": [
+              "execution_state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "retry_safe": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "execution_state": {
+                "const": "succeeded"
+              },
+              "result_available": {
+                "const": true
+              }
+            },
+            "required": [
+              "execution_state",
+              "result_available"
+            ]
+          },
+          "then": {
+            "required": [
+              "result"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "execution_state": {
+                "enum": [
+                  "not_started",
+                  "failed"
+                ]
+              },
+              "result_available": {
+                "const": true
+              }
+            },
+            "required": [
+              "execution_state",
+              "result_available"
+            ]
+          },
+          "then": {
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "execution_state": {
+                "enum": [
+                  "succeeded",
+                  "failed"
+                ]
+              },
+              "result_available": {
+                "const": false
+              }
+            },
+            "required": [
+              "execution_state",
+              "result_available"
+            ]
+          },
+          "then": {
+            "properties": {
+              "result_expired": {
+                "const": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "range_page": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sheet_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "address": {
+          "$ref": "#/$defs/range"
+        },
+        "original_range": {
+          "$ref": "#/$defs/range"
+        },
+        "include": {
+          "$ref": "#/$defs/include"
+        },
+        "representation": {
+          "type": "string",
+          "enum": [
+            "json",
+            "csv"
+          ]
+        },
+        "values": {
+          "$ref": "#/$defs/values"
+        },
+        "formulas": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "number_formats": {
+          "$ref": "#/$defs/number_formats"
+        },
+        "formatting": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "csv": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "next_cursor": {
+          "$ref": "#/$defs/token"
+        }
+      },
+      "required": [
+        "session",
+        "sheet",
+        "sheet_id",
+        "address",
+        "original_range",
+        "include",
+        "representation",
+        "truncated"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "truncated": {
+                "const": true
+              }
+            },
+            "required": [
+              "truncated"
+            ]
+          },
+          "then": {
+            "required": [
+              "next_cursor"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "next_cursor"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "representation": {
+                "const": "csv"
+              }
+            },
+            "required": [
+              "representation"
+            ]
+          },
+          "then": {
+            "required": [
+              "csv"
+            ],
+            "properties": {
+              "include": {
+                "const": [
+                  "values"
+                ]
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "values"
+                  ]
+                },
+                {
+                  "required": [
+                    "formulas"
+                  ]
+                },
+                {
+                  "required": [
+                    "number_formats"
+                  ]
+                },
+                {
+                  "required": [
+                    "formatting"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "csv"
+              ]
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "include": {
+                      "contains": {
+                        "const": "values"
+                      }
+                    }
+                  },
+                  "required": [
+                    "include"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "values"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "values"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "include": {
+                      "contains": {
+                        "const": "formulas"
+                      }
+                    }
+                  },
+                  "required": [
+                    "include"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "formulas"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "formulas"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "include": {
+                      "contains": {
+                        "const": "number_formats"
+                      }
+                    }
+                  },
+                  "required": [
+                    "include"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "number_formats"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "number_formats"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "include": {
+                      "contains": {
+                        "const": "formatting"
+                      }
+                    }
+                  },
+                  "required": [
+                    "include"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "formatting"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "formatting"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "preview": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requires_confirmation": {
+          "const": true
+        },
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "scope": {
+          "enum": [
+            "workbook",
+            "sheet",
+            "range",
+            "object"
+          ]
+        },
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "affected_range": {
+          "type": "string",
+          "minLength": 1
+        },
+        "affected_object": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "restore_supported": {
+          "type": "boolean"
+        },
+        "code_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "effects": {
+          "const": "unknown"
+        },
+        "confirmation_token": {
+          "$ref": "#/$defs/token"
+        }
+      },
+      "required": [
+        "requires_confirmation",
+        "session",
+        "scope",
+        "summary",
+        "restore_supported"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "code_hash"
+            ]
+          },
+          "then": {
+            "required": [
+              "effects",
+              "confirmation_token"
+            ],
+            "properties": {
+              "scope": {
+                "const": "workbook"
+              },
+              "restore_supported": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "range"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "required": [
+              "sheet",
+              "affected_range"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "sheet"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "required": [
+              "sheet"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "object"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "required": [
+              "sheet",
+              "affected_object"
+            ]
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "effects"
+                ]
+              },
+              {
+                "required": [
+                  "confirmation_token"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "code_hash"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

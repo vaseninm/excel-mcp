@@ -1,0 +1,11 @@
+# Restore signing keyring
+
+`internal/auth.Keyring` хранит отдельный от pairing credential набор 256-bit HMAC-SHA256 ключей. Состояние находится в `signing-keyring.json` внутри переданного owner-only state directory; ключи не передаются Add-in, MCP subprocess или CLI и не включаются в operation ledger.
+
+Отдельный bootstrap-вызов `InitializeKeyring` генерирует случайные `key_id` и key material, полностью синхронизирует временный файл и публикует его атомарно только при отсутствии state. Конкурентные первые initialization перечитывают состояние победителя. Обычный restart обязан использовать `OpenKeyring`: он загружает тот же active key и возвращает `ErrKeyringStateMissing`, если файл утрачен. Поэтому потеря состояния не превращается в молчаливую генерацию replacement; повреждённое, неподдерживаемое, небезопасное или недоступное состояние также приводит к fail-closed ошибке.
+
+Новые подписи используют единственный active key и versioned signature с `key_id`. HMAC вычисляется над domain-separated каноническими bytes, которые передаёт token layer; полный restore-token contract и его привязка к session/operation/snapshot относятся к task 10.2. Обычная rotation атомарно переводит прежний active key в `verification_only`, поэтому ранее выданные подписи продолжают проверяться после rotation и restart.
+
+Явный revoke разрешён только для verification-only ключа и требует специального confirmation value, которое будущий CLI обязан запрашивать после показа предупреждения. После durable revoke key material уничтожается, остаётся только tombstone с `key_id`; проверка соответствующих tokens возвращает `ErrSigningKeyUnavailable`. Active key сначала требуется ротировать. Любая неоднозначная ошибка mutable persistence отключает runtime keyring до повторного открытия, чтобы процесс не подписывал из состояния, которое может расходиться с диском.
+
+На Unix directory/file обязаны не иметь group/other permissions (`0700`/`0600`). На Windows применяется protected DACL с полным доступом только текущему пользователю, а atomic replacement использует replace-existing и write-through. Состояние строго проверяет версию, отсутствие неизвестных/повторных JSON-полей, ровно один active key, уникальные канонические ids и отсутствие material у revoked tombstones.

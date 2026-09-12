@@ -1,0 +1,26 @@
+# `excel-live-mcp serve`
+
+`serve` — долгоживущий Go-процесс, который владеет workbook sessions и durable state, слушает HTTPS relay и раздаёт собранные Add-in assets. Один state directory одновременно может принадлежать только одному процессу; advisory lock действует независимо от выбранного порта.
+
+Production executable содержит собранные Add-in assets внутри binary. Для запуска из исходников сначала соберите Vite-приложение и явно передайте development override:
+
+```sh
+npm --prefix addin run build
+go run ./cmd/excel-live-mcp serve \
+  --assets-dir addin/dist \
+  --tls-cert /absolute/path/to/localhost.crt \
+  --tls-key /absolute/path/to/localhost.key
+```
+
+`npm run build` всегда сначала пересобирает `addin/dist`, проверяет production embedding и затем создаёт executable с build tag `production`. Такой executable не зависит от текущего каталога и не требует `addin/dist` во время запуска. Обычный `go build`/`go run` намеренно не содержит сгенерированные assets: для отдельного Vite development mode используйте `--assets-dir addin/dist`.
+
+По умолчанию relay слушает `127.0.0.1:3000`, production origin равен `https://localhost:3000`, а state хранится в `excel-live-mcp` внутри пользовательского config directory ОС. Другие основные параметры:
+
+- `--listen <numeric-ip:port>` — адрес HTTPS listener; внешний bind требует отдельного `--unsafe-external-bind`;
+- `--state-dir <path>` — owner-only state directory;
+- `--assets-dir <path>` — development override: каталог Vite build с обязательным `taskpane.html`; symbolic links отклоняются;
+- `--origin <https-origin>` и повторяемый `--dev-origin <origin>` — точный browser allowlist.
+
+Certificate и private key только читаются с диска. Команда не создаёт их, не меняет trust store и не выполняет sideload. Pairing credential берётся из `EXCEL_LIVE_MCP_PAIRING_SECRET` или атомарно создаётся в state directory. В stderr выводятся только адрес и источник credential (`configured`, `generated`, `persisted`), но не secret. Явный безопасный workflow показа secret для подключения Add-in относится к следующим задачам.
+
+Завершение по `SIGINT` закрывает listener, ожидает активные HTTP handlers в ограниченный срок, останавливает maintenance и только затем освобождает state lock. Periodic maintenance очищает истёкшие session requests и ограниченный result cache; durable operation/recovery records не удаляются.
