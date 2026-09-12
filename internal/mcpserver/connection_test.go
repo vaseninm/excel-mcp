@@ -147,6 +147,85 @@ func TestClientConnectionKeepsSelectionsIndependentAndFixesAcceptedTarget(t *tes
 	}
 }
 
+// A disconnected target must fail as disconnected. It must never fall back to
+// another connected workbook, not even when exactly one workbook remains.
+func TestClientConnectionKeepsDisconnectedTargetFromRedirecting(t *testing.T) {
+	harness := newConnectionRelayHarness()
+	server := httptest.NewTLSServer(harness)
+	defer server.Close()
+	first := newTestClientConnection(t, server)
+	second := newTestClientConnection(t, server)
+	firstWrite, err := first.Handler("set_range")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondWrite, err := second.Handler("set_range")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstMCP := connectConnectionTestClient(t, map[string]mcp.ToolHandler{
+		"switch_workbook": first.SwitchWorkbookHandler(), "set_range": firstWrite,
+	})
+	secondMCP := connectConnectionTestClient(t, map[string]mcp.ToolHandler{
+		"switch_workbook": second.SwitchWorkbookHandler(), "set_range": secondWrite,
+	})
+
+	assertConnectionToolSuccess(t, callConnectionTool(t, firstMCP, "switch_workbook", map[string]any{"session": "session-a"}))
+	assertConnectionToolSuccess(t, callConnectionTool(t, secondMCP, "switch_workbook", map[string]any{"session": "session-b"}))
+	assertConnectionToolSuccess(t, callConnectionTool(t, firstMCP, "set_range", writeArguments("op-a-1", "")))
+	assertConnectionToolSuccess(t, callConnectionTool(t, secondMCP, "set_range", writeArguments("op-b-1", "")))
+	if commands := harness.commandsSnapshot(); len(commands) != 2 ||
+		commands[0].session != "session-a" || commands[0].operationID != "op-a-1" ||
+		commands[1].session != "session-b" || commands[1].operationID != "op-b-1" {
+		t.Fatalf("independent writes addressed the wrong workbooks: %+v", harness.commandsSnapshot())
+	}
+
+	harness.disconnect("session-a")
+	assertConnectionToolError(t, callConnectionTool(t, firstMCP, "set_range", writeArguments("op-a-2", "")), "SESSION_DISCONNECTED")
+	if last := harness.lastCommand(); last.session != "session-a" || last.operationID != "op-a-2" {
+		t.Fatalf("disconnected target was redirected: %+v", last)
+	}
+	assertConnectionToolSuccess(t, callConnectionTool(t, secondMCP, "set_range", writeArguments("op-b-2", "")))
+	if last := harness.lastCommand(); last.session != "session-b" {
+		t.Fatalf("the other client lost its workbook: %+v", last)
+	}
+
+	// session-b is now the only connected workbook; the first client must still
+	// refuse rather than inherit it.
+	assertConnectionToolError(t, callConnectionTool(t, firstMCP, "set_range", writeArguments("op-a-3", "")), "SESSION_DISCONNECTED")
+	if last := harness.lastCommand(); last.session != "session-a" {
+		t.Fatalf("sole remaining workbook was inherited implicitly: %+v", last)
+	}
+
+	// Reaching the connected workbook stays possible only explicitly, and that
+	// override must not repair or replace the stored selection.
+	assertConnectionToolSuccess(t, callConnectionTool(t, firstMCP, "set_range", writeArguments("op-a-4", "session-b")))
+	assertConnectionToolError(t, callConnectionTool(t, firstMCP, "set_range", writeArguments("op-a-5", "")), "SESSION_DISCONNECTED")
+	if last := harness.lastCommand(); last.session != "session-a" {
+		t.Fatalf("explicit override changed the stored selection: %+v", last)
+	}
+
+	// Re-selecting a disconnected workbook must fail and leave the selection as it was.
+	assertConnectionToolError(t, callConnectionTool(t, firstMCP, "switch_workbook", map[string]any{"session": "session-a"}), "SESSION_DISCONNECTED")
+	assertConnectionToolError(t, callConnectionTool(t, firstMCP, "set_range", writeArguments("op-a-6", "")), "SESSION_DISCONNECTED")
+	if last := harness.lastCommand(); last.session != "session-a" {
+		t.Fatalf("failed re-selection moved the target: %+v", last)
+	}
+}
+
+func writeArguments(operationID, session string) map[string]any {
+	arguments := map[string]any{
+		"sheet":        "Revenue",
+		"range":        "B10",
+		"operation_id": operationID,
+		"formulas":     []any{[]any{"=SUM(B2:B9)"}},
+	}
+	if session != "" {
+		arguments["session"] = session
+	}
+	return arguments
+}
+
 func TestClientConnectionConfigurationRejectsCallerChosenIdentity(t *testing.T) {
 	if _, err := NewClientConnection(RelayClientConfig{Endpoint: "https://localhost:3000", BearerSecret: "secret", ClientConnectionID: "caller-chosen"}); !errors.Is(err, ErrInvalidRelayClientConfig) {
 		t.Fatalf("caller-chosen identity error = %v", err)
@@ -154,20 +233,24 @@ func TestClientConnectionConfigurationRejectsCallerChosenIdentity(t *testing.T) 
 }
 
 type connectionRelayCommand struct {
-	session  string
-	clientID string
+	session     string
+	clientID    string
+	operationID string
 }
 
 type connectionRelayHarness struct {
 	mu            sync.Mutex
 	registrations int
 	commands      []connectionRelayCommand
+	disconnected  map[string]bool
 	block         bool
 	entered       chan struct{}
 	release       chan struct{}
 }
 
-func newConnectionRelayHarness() *connectionRelayHarness { return &connectionRelayHarness{} }
+func newConnectionRelayHarness() *connectionRelayHarness {
+	return &connectionRelayHarness{disconnected: map[string]bool{}}
+}
 
 func (harness *connectionRelayHarness) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	if request.Header.Get("Authorization") != "Bearer secret" {
@@ -187,6 +270,10 @@ func (harness *connectionRelayHarness) ServeHTTP(response http.ResponseWriter, r
 			response.WriteHeader(http.StatusNotFound)
 			return
 		}
+		if harness.isDisconnected(session) {
+			response.WriteHeader(http.StatusGone)
+			return
+		}
 		_, _ = fmt.Fprintf(response, `{"version":"1.0.0","workbook":{"session":%q,"name":%q,"active_sheet":"Sheet1"}}`, session, strings.ToUpper(session)+".xlsx")
 	case request.Method == http.MethodPost && request.URL.Path == relay.CommandsPath:
 		var command map[string]json.RawMessage
@@ -194,7 +281,11 @@ func (harness *connectionRelayHarness) ServeHTTP(response http.ResponseWriter, r
 			response.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		entry := connectionRelayCommand{session: rawString(command["session"]), clientID: rawString(command["client_connection_id"])}
+		entry := connectionRelayCommand{
+			session:     rawString(command["session"]),
+			clientID:    rawString(command["client_connection_id"]),
+			operationID: rawString(command["operation_id"]),
+		}
 		harness.mu.Lock()
 		harness.commands = append(harness.commands, entry)
 		block, entered, release := harness.block, harness.entered, harness.release
@@ -204,15 +295,40 @@ func (harness *connectionRelayHarness) ServeHTTP(response http.ResponseWriter, r
 			close(entered)
 			<-release
 		}
+		if harness.isDisconnected(entry.session) {
+			response.WriteHeader(http.StatusGone)
+			return
+		}
 		result := map[string]any{
 			"version": "1.0.0", "id": rawString(command["id"]), "session": entry.session,
 			"nonce": rawString(command["nonce"]), "delivery_id": rawString(command["delivery_id"]),
 			"ok": true, "result": map[string]any{"session": entry.session},
 		}
+		if entry.operationID != "" {
+			result["operation_id"] = entry.operationID
+			result["execution_state"] = "succeeded"
+			result["mutation_outcome"] = "applied"
+			result["recovery"] = map[string]any{"state": "unavailable", "reason": "snapshots are not implemented yet"}
+			result["retry_safe"] = false
+		}
 		_ = json.NewEncoder(response).Encode(result)
 	default:
 		http.NotFound(response, request)
 	}
+}
+
+// disconnect makes one workbook session behave like a closed workbook without
+// affecting any other session the relay still serves.
+func (harness *connectionRelayHarness) disconnect(session string) {
+	harness.mu.Lock()
+	defer harness.mu.Unlock()
+	harness.disconnected[session] = true
+}
+
+func (harness *connectionRelayHarness) isDisconnected(session string) bool {
+	harness.mu.Lock()
+	defer harness.mu.Unlock()
+	return harness.disconnected[session]
 }
 
 func (harness *connectionRelayHarness) registrationCount() int {

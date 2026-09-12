@@ -52,7 +52,7 @@
 - [x] 5.6 Встроить production `addin/dist` через `go:embed` и сохранить отдельный Vite development mode.
 - [x] 5.7 Добавить tests нескольких одновременных stdio subprocess, недоступного relay/Add-in и корректного graceful shutdown.
 - [x] 5.8 Реализовать регистрацию отдельного client connection id, `switch_workbook` и независимый selected session в каждом stdio-соединении, explicit override без смены выбора и атомарную фиксацию target при приеме команды.
-- [ ] 5.9 Проверить клиентов А/Б с разными книгами, переключение при queued command, пустой выбор нового соединения и отключение target без перенаправления в другую книгу.
+- [x] 5.9 Проверить клиентов А/Б с разными книгами, переключение при queued command, пустой выбор нового соединения и отключение target без перенаправления в другую книгу.
 
 ## 6. Add-in transport и первый vertical slice
 
