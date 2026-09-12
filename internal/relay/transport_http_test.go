@@ -21,9 +21,20 @@ type fakeTransportBackend struct {
 	complete   chan fakeCompletion
 	disconnect chan Correlation
 
-	mu          sync.Mutex
-	ackErr      error
-	completeErr error
+	mu           sync.Mutex
+	ackErr       error
+	completeErr  error
+	registration TransportRegistration
+	registerErr  error
+	resumeErr    error
+	registered   []fakeRegistration
+}
+
+type fakeRegistration struct {
+	credential   string
+	connectionID string
+	name         string
+	activeSheet  string
 }
 
 type fakeCompletion struct {
@@ -40,6 +51,35 @@ func newFakeTransportBackend() *fakeTransportBackend {
 		complete:   make(chan fakeCompletion, 8),
 		disconnect: make(chan Correlation, 1),
 	}
+}
+
+func (backend *fakeTransportBackend) RegisterSession(connectionID, name, activeSheet string) (TransportRegistration, error) {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	backend.registered = append(backend.registered, fakeRegistration{connectionID: connectionID, name: name, activeSheet: activeSheet})
+	if backend.registerErr != nil {
+		return TransportRegistration{}, backend.registerErr
+	}
+	return backend.registration, nil
+}
+
+func (backend *fakeTransportBackend) ResumeSession(credential, connectionID, name, activeSheet string) (TransportRegistration, error) {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	backend.registered = append(backend.registered, fakeRegistration{credential: credential, connectionID: connectionID, name: name, activeSheet: activeSheet})
+	if backend.resumeErr != nil {
+		return TransportRegistration{}, backend.resumeErr
+	}
+	resumed := backend.registration
+	resumed.Resumed = true
+	resumed.ResumeCredential = ""
+	return resumed, nil
+}
+
+func (backend *fakeTransportBackend) registrations() []fakeRegistration {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	return append([]fakeRegistration(nil), backend.registered...)
 }
 
 func (backend *fakeTransportBackend) NextDelivery(ctx context.Context, _ SessionID, _ string) (TransportDelivery, error) {
@@ -387,6 +427,139 @@ func readSSEEvent(t *testing.T, reader *bufio.Reader) sseEvent {
 		case strings.HasPrefix(line, "data: "):
 			event.data = []byte(strings.TrimPrefix(line, "data: "))
 		}
+	}
+}
+
+func TestRegistrationEndpointIssuesAndResumesWorkbookSessions(t *testing.T) {
+	backend := newFakeTransportBackend()
+	backend.registration = TransportRegistration{SessionID: "session-a", ResumeCredential: "resume-v1.session-a.proof"}
+	handler := testTransportHandler(t, backend, 8<<20)
+	newBody := `{"version":"1.0.0","connection_id":"addin-1","name":"model.xlsx","active_sheet":"Revenue"}`
+
+	for name, authorization := range map[string]string{"missing": "", "wrong": "Bearer wrong", "basic": "Basic secret"} {
+		t.Run("unauthenticated "+name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, RegistrationsPath, strings.NewReader(newBody))
+			request.Header.Set("Content-Type", "application/json")
+			if authorization != "" {
+				request.Header.Set("Authorization", authorization)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401", response.Code)
+			}
+			if len(backend.registrations()) != 0 {
+				t.Fatal("unauthenticated registration reached the backend")
+			}
+		})
+	}
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, authenticatedJSONRequest(http.MethodPost, RegistrationsPath, newBody))
+	if response.Code != http.StatusOK {
+		t.Fatalf("new registration status = %d body %q", response.Code, response.Body.String())
+	}
+	if err := protocol.ValidateSessionRegistrationResult(response.Body.Bytes()); err != nil {
+		t.Fatalf("new registration result is not a valid envelope: %v", err)
+	}
+	var issued struct {
+		Version          string `json:"version"`
+		Session          string `json:"session"`
+		ConnectionID     string `json:"connection_id"`
+		Resumed          bool   `json:"resumed"`
+		ResumeCredential string `json:"resume_credential"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &issued); err != nil {
+		t.Fatal(err)
+	}
+	if issued.Session != "session-a" || issued.ConnectionID != "addin-1" || issued.Resumed ||
+		issued.ResumeCredential != "resume-v1.session-a.proof" {
+		t.Fatalf("issued registration = %+v", issued)
+	}
+	if got := backend.registrations(); len(got) != 1 || got[0].credential != "" ||
+		got[0].name != "model.xlsx" || got[0].activeSheet != "Revenue" {
+		t.Fatalf("backend saw %+v", got)
+	}
+
+	// A resume passes the credential through and must not mint a second one.
+	resumeBody := `{"version":"1.0.0","connection_id":"addin-2","name":"renamed.xlsx","active_sheet":"Costs","resume_credential":"resume-v1.session-a.proof"}`
+	resumeResponse := httptest.NewRecorder()
+	handler.ServeHTTP(resumeResponse, authenticatedJSONRequest(http.MethodPost, RegistrationsPath, resumeBody))
+	if resumeResponse.Code != http.StatusOK {
+		t.Fatalf("resume status = %d body %q", resumeResponse.Code, resumeResponse.Body.String())
+	}
+	if err := protocol.ValidateSessionRegistrationResult(resumeResponse.Body.Bytes()); err != nil {
+		t.Fatalf("resume result is not a valid envelope: %v", err)
+	}
+	var resumed map[string]any
+	if err := json.Unmarshal(resumeResponse.Body.Bytes(), &resumed); err != nil {
+		t.Fatal(err)
+	}
+	if resumed["session"] != "session-a" || resumed["resumed"] != true {
+		t.Fatalf("resumed registration = %+v", resumed)
+	}
+	if _, reissued := resumed["resume_credential"]; reissued {
+		t.Fatal("resume reissued a credential the add-in already holds")
+	}
+	if got := backend.registrations(); len(got) != 2 || got[1].credential != "resume-v1.session-a.proof" ||
+		got[1].name != "renamed.xlsx" || got[1].activeSheet != "Costs" {
+		t.Fatalf("resume did not forward its credential and fresh metadata: %+v", got)
+	}
+}
+
+func TestRegistrationEndpointRejectsMalformedAndUnprovenRequests(t *testing.T) {
+	backend := newFakeTransportBackend()
+	backend.registration = TransportRegistration{SessionID: "session-a", ResumeCredential: "resume-v1.session-a.proof"}
+	handler := testTransportHandler(t, backend, 8<<20)
+
+	for name, body := range map[string]string{
+		"unknown major":     `{"version":"2.0.0","connection_id":"addin-1","name":"model.xlsx","active_sheet":"Revenue"}`,
+		"missing sheet":     `{"version":"1.0.0","connection_id":"addin-1","name":"model.xlsx"}`,
+		"empty name":        `{"version":"1.0.0","connection_id":"addin-1","name":"","active_sheet":"Revenue"}`,
+		"caller session id": `{"version":"1.0.0","connection_id":"addin-1","name":"model.xlsx","active_sheet":"Revenue","session":"session-b"}`,
+		"empty credential":  `{"version":"1.0.0","connection_id":"addin-1","name":"model.xlsx","active_sheet":"Revenue","resume_credential":""}`,
+		"not an object":     `["registration"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, authenticatedJSONRequest(http.MethodPost, RegistrationsPath, body))
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d body %q, want 400", response.Code, response.Body.String())
+			}
+			if len(backend.registrations()) != 0 {
+				t.Fatalf("invalid registration reached the backend: %+v", backend.registrations())
+			}
+		})
+	}
+
+	methodResponse := httptest.NewRecorder()
+	handler.ServeHTTP(methodResponse, authenticatedJSONRequest(http.MethodGet, RegistrationsPath, ""))
+	if methodResponse.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET status = %d, want 405", methodResponse.Code)
+	}
+
+	// An unproven resume must not reveal whether the claimed session exists.
+	backend.mu.Lock()
+	backend.resumeErr = ErrTransportCredentialRejected
+	backend.mu.Unlock()
+	rejected := httptest.NewRecorder()
+	handler.ServeHTTP(rejected, authenticatedJSONRequest(http.MethodPost, RegistrationsPath,
+		`{"version":"1.0.0","connection_id":"addin-9","name":"model.xlsx","active_sheet":"Revenue","resume_credential":"resume-v1.session-a.forged"}`))
+	if rejected.Code != http.StatusForbidden {
+		t.Fatalf("rejected resume status = %d, want 403", rejected.Code)
+	}
+	if body := rejected.Body.String(); strings.Contains(body, "session-a") || strings.Contains(body, "not found") {
+		t.Fatalf("rejection leaked session existence: %q", body)
+	}
+
+	backend.mu.Lock()
+	backend.registerErr = ErrTransportUnavailable
+	backend.mu.Unlock()
+	unavailable := httptest.NewRecorder()
+	handler.ServeHTTP(unavailable, authenticatedJSONRequest(http.MethodPost, RegistrationsPath,
+		`{"version":"1.0.0","connection_id":"addin-1","name":"model.xlsx","active_sheet":"Revenue"}`))
+	if unavailable.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable backend status = %d, want 503", unavailable.Code)
 	}
 }
 

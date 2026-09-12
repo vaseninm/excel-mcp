@@ -20,6 +20,15 @@ export type Token = string;
  */
 export type Version = string;
 /**
+ * Relay-issued workbook session identity. A new registration returns the only copy of the resume credential; a resumed registration reuses the credential the Add-in already holds and never reissues it.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "session_registration_result".
+ */
+export type SessionRegistrationResult = {
+  [k: string]: unknown | undefined;
+};
+/**
  * Unqualified A1 cell. Excel grid bounds are checked by the range adapter.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
@@ -367,6 +376,19 @@ export interface StreamControl {
 export interface ClientRegistration {
   version: Version;
   client_connection_id: Identifier;
+}
+/**
+ * Add-in registration for one open workbook. Name and active sheet are display metadata only and never locate a session. A supplied resume credential requests the session it proves; its presence does not prove it is authentic.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "session_registration".
+ */
+export interface SessionRegistration {
+  version: Version;
+  connection_id: Identifier;
+  name: string;
+  active_sheet: string;
+  resume_credential?: Token;
 }
 /**
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema

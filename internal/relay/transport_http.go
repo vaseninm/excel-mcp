@@ -20,6 +20,7 @@ const (
 	EventsPath           = "/v1/events"
 	AcknowledgementsPath = "/v1/acknowledgements"
 	ResultsPath          = "/v1/results"
+	RegistrationsPath    = "/v1/registrations"
 
 	defaultHeartbeatInterval = 15 * time.Second
 	defaultMaxEnvelopeBytes  = 8 << 20
@@ -31,6 +32,11 @@ var (
 	ErrTransportDisconnected  = errors.New("relay transport target disconnected")
 	ErrTransportConflict      = errors.New("relay transport correlation conflict")
 	ErrTransportUnavailable   = errors.New("relay transport backend unavailable")
+
+	// ErrTransportCredentialRejected marks an unproven resume attempt. It must
+	// stay distinct from "not found" so the boundary cannot leak whether the
+	// claimed session exists.
+	ErrTransportCredentialRejected = errors.New("relay transport credential rejected")
 )
 
 // BearerValidator checks an already parsed bearer token. Implementations must
@@ -62,9 +68,20 @@ type TransportRecovery struct {
 	Reason       string
 }
 
+// TransportRegistration is the outcome of one Add-in registration attempt.
+// ResumeCredential is set only for a newly issued session: a resumed session
+// reuses the credential the Add-in already holds and is never reissued one.
+type TransportRegistration struct {
+	SessionID        SessionID
+	ResumeCredential string
+	Resumed          bool
+}
+
 // TransportBackend connects the HTTP boundary to the session state machine.
 // Implementations must durably store mutation results before returning success.
 type TransportBackend interface {
+	RegisterSession(connectionID, name, activeSheet string) (TransportRegistration, error)
+	ResumeSession(credential, connectionID, name, activeSheet string) (TransportRegistration, error)
 	NextDelivery(context.Context, SessionID, string) (TransportDelivery, error)
 	AcknowledgeDelivery(Correlation) error
 	CompleteDelivery(Correlation, Completion, []byte, TransportRecovery) (CompletionDisposition, error)
@@ -111,6 +128,7 @@ func NewTransportHTTPHandler(config TransportHTTPConfig) (*TransportHTTPHandler,
 	handler.mux.HandleFunc(EventsPath, handler.serveEvents)
 	handler.mux.HandleFunc(AcknowledgementsPath, handler.acceptAcknowledgement)
 	handler.mux.HandleFunc(ResultsPath, handler.acceptResult)
+	handler.mux.HandleFunc(RegistrationsPath, handler.acceptRegistration)
 	return handler, nil
 }
 
@@ -271,6 +289,81 @@ func (handler *TransportHTTPHandler) acceptResult(response http.ResponseWriter, 
 	response.WriteHeader(http.StatusNoContent)
 }
 
+// acceptRegistration issues or resumes exactly one workbook session identity.
+// The Add-in never chooses its session id: a caller-supplied resume credential
+// is the only way to ask for an existing one, and it is verified by the
+// backend rather than trusted for its shape.
+func (handler *TransportHTTPHandler) acceptRegistration(response http.ResponseWriter, request *http.Request) {
+	if !handler.authorize(response, request) {
+		return
+	}
+	if request.Method != http.MethodPost {
+		methodNotAllowed(response, http.MethodPost)
+		return
+	}
+	payload, ok := handler.readJSON(response, request)
+	if !ok {
+		return
+	}
+	if err := protocol.ValidateSessionRegistration(payload); err != nil {
+		http.Error(response, "invalid registration envelope", http.StatusBadRequest)
+		return
+	}
+	var envelope registrationEnvelope
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&envelope); err != nil {
+		http.Error(response, "invalid registration envelope", http.StatusBadRequest)
+		return
+	}
+
+	var registration TransportRegistration
+	var err error
+	if envelope.ResumeCredential == "" {
+		registration, err = handler.backend.RegisterSession(envelope.ConnectionID, envelope.Name, envelope.ActiveSheet)
+	} else {
+		registration, err = handler.backend.ResumeSession(envelope.ResumeCredential, envelope.ConnectionID, envelope.Name, envelope.ActiveSheet)
+	}
+	if err != nil {
+		writeRegistrationError(response, err)
+		return
+	}
+
+	result := map[string]any{
+		"version":       protocol.CurrentVersion,
+		"session":       registration.SessionID,
+		"connection_id": envelope.ConnectionID,
+		"resumed":       registration.Resumed,
+	}
+	if !registration.Resumed {
+		result["resume_credential"] = registration.ResumeCredential
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil || protocol.ValidateSessionRegistrationResult(encoded) != nil {
+		http.Error(response, "transport backend unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	response.Header().Set("Cache-Control", "no-store")
+	response.Header().Set("Content-Type", "application/json; charset=utf-8")
+	response.Header().Set("X-Content-Type-Options", "nosniff")
+	response.WriteHeader(http.StatusOK)
+	_, _ = response.Write(encoded)
+}
+
+// A rejected resume credential is reported as a plain forbidden registration.
+// It never says whether the proven session exists, so a wrong credential
+// cannot be used to probe for live sessions.
+func writeRegistrationError(response http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrTransportCredentialRejected):
+		http.Error(response, "registration rejected", http.StatusForbidden)
+	case errors.Is(err, ErrTransportConflict):
+		http.Error(response, "registration conflict", http.StatusConflict)
+	default:
+		http.Error(response, "transport backend unavailable", http.StatusServiceUnavailable)
+	}
+}
+
 func (handler *TransportHTTPHandler) authorize(response http.ResponseWriter, request *http.Request) bool {
 	return authorizeBearer(response, request, handler.bearerValidator)
 }
@@ -312,6 +405,14 @@ func readJSONBody(response http.ResponseWriter, request *http.Request, maxBytes 
 		return nil, false
 	}
 	return payload, true
+}
+
+type registrationEnvelope struct {
+	Version          string `json:"version"`
+	ConnectionID     string `json:"connection_id"`
+	Name             string `json:"name"`
+	ActiveSheet      string `json:"active_sheet"`
+	ResumeCredential string `json:"resume_credential,omitempty"`
 }
 
 type correlationEnvelope struct {

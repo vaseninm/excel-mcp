@@ -2341,5 +2341,120 @@
       "client_connection_id": "client-a",
       "selected_session": "session-a"
     }
+  },
+  {
+    "name": "new workbook session registration",
+    "schema": "session_registration",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "connection_id": "addin-1",
+      "name": "model.xlsx",
+      "active_sheet": "Revenue"
+    }
+  },
+  {
+    "name": "workbook session registration with resume credential",
+    "schema": "session_registration",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "connection_id": "addin-2",
+      "name": "model.xlsx",
+      "active_sheet": "Revenue",
+      "resume_credential": "resume-v1.session-a.proof"
+    }
+  },
+  {
+    "name": "registration requires workbook display metadata",
+    "schema": "session_registration",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "connection_id": "addin-1",
+      "name": "model.xlsx"
+    }
+  },
+  {
+    "name": "registration cannot choose its own session id",
+    "schema": "session_registration",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "connection_id": "addin-1",
+      "name": "model.xlsx",
+      "active_sheet": "Revenue",
+      "session": "session-a"
+    }
+  },
+  {
+    "name": "registration rejects an empty workbook name",
+    "schema": "session_registration",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "connection_id": "addin-1",
+      "name": "",
+      "active_sheet": "Revenue"
+    }
+  },
+  {
+    "name": "new registration returns a resume credential",
+    "schema": "session_registration_result",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "session": "session-a",
+      "connection_id": "addin-1",
+      "resumed": false,
+      "resume_credential": "resume-v1.session-a.proof"
+    }
+  },
+  {
+    "name": "resumed registration reuses the credential the add-in holds",
+    "schema": "session_registration_result",
+    "valid": true,
+    "data": {
+      "version": "1.0.0",
+      "session": "session-a",
+      "connection_id": "addin-2",
+      "resumed": true
+    }
+  },
+  {
+    "name": "new registration without a credential is unusable",
+    "schema": "session_registration_result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "session": "session-a",
+      "connection_id": "addin-1",
+      "resumed": false
+    }
+  },
+  {
+    "name": "resume must not reissue a second credential",
+    "schema": "session_registration_result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "session": "session-a",
+      "connection_id": "addin-2",
+      "resumed": true,
+      "resume_credential": "resume-v1.session-a.proof"
+    }
+  },
+  {
+    "name": "registration result never carries workbook contents",
+    "schema": "session_registration_result",
+    "valid": false,
+    "data": {
+      "version": "1.0.0",
+      "session": "session-a",
+      "connection_id": "addin-1",
+      "resumed": false,
+      "resume_credential": "resume-v1.session-a.proof",
+      "name": "model.xlsx"
+    }
   }
 ]

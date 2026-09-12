@@ -23,6 +23,7 @@ Health пока проверяет только живость HTTPS boundary. �
 | `GET /v1/events?session=…&connection_id=…` | SSE stream: versioned `ready`, периодический `heartbeat` и `command` с `id` текущей delivery |
 | `POST /v1/acknowledgements` | Versioned acknowledgement точной корреляции request/session/nonce/delivery/operation |
 | `POST /v1/results` | Строго проверенный result envelope; `204` означает, что результат принят, а mutation-result сохранён durable |
+| `POST /v1/registrations` | Регистрация открытой workbook: без credential выдаётся новая session и единственная копия resume credential, с credential возобновляется ровно доказанная им session |
 | `GET /v1/sessions` | Стабильно отсортированный список подключённых workbook sessions без transport credentials и payloads |
 | `GET /v1/sessions/{session}` | Точная проверка, что указанная session сейчас подключена |
 | `POST /v1/clients` | Выдача нового случайного `client_connection_id` authenticated MCP subprocess; body отсутствует |
@@ -44,4 +45,6 @@ HTTP boundary проверяет любой присутствующий `Origin
 
 SSE завершает блокирующий `Next` через request context и при закрытии stream помечает отключённым только совпадающий `connection_id`; stale teardown не отключает более новое соединение. Реальный HTTP client fixture проверяет разрыв, reconnect, ротацию `delivery_id` при replay чтения, отклонение stale ACK и отсутствие replay возможно отправленной mutation. При replay меняется только transport delivery id: request/session/nonce/operation correlation остаётся точной, а mutation mismatch отклоняется.
 
-Control boundary не содержит getter/setter общего «текущего workbook»: отдельный MCP subprocess получает собственный relay-issued `client_connection_id`, хранит свой выбор и разрешает его до вызова relay, а принятая команда навсегда связана с явной `session`. Client id не является credential и не заменяет bearer authentication. Регистрация session со стороны Add-in будет подключена в 6.4, Add-in reconnect/result-retention loop — в 6.2. До их реализации relay не является готовым пользовательским сервером.
+Registration принимает только `connection_id`, имя книги и активный лист; session id выбирает relay, а не Add-in. Имя и лист сохраняются как display metadata и никогда не используются для поиска session. Отклонённый resume credential возвращает `403` без указания, существует ли заявленная session, поэтому подбором credential нельзя обнаружить живые sessions. Новая регистрация возвращает единственную копию resume credential; успешный resume его не переиздаёт.
+
+Control boundary не содержит getter/setter общего «текущего workbook»: отдельный MCP subprocess получает собственный relay-issued `client_connection_id`, хранит свой выбор и разрешает его до вызова relay, а принятая команда навсегда связана с явной `session`. Client id не является credential и не заменяет bearer authentication. Add-in регистрирует session и держит reconnect/result-retention loop; исполняющих Excel handlers пока нет, поэтому любая доставленная команда получает `UNKNOWN_TOOL`.

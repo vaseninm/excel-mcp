@@ -26,7 +26,8 @@ test("manifest identifies a Workbook taskpane with the actual HTTPS entry", asyn
 test("taskpane offers pairing only, with no workbook access or runtime providers", async () => {
   const html = await read("taskpane.html");
   assert.match(html, /id="pairing-status" role="status">Не подключено/);
-  assert.match(html, /не читает и не изменяет книгу/);
+  assert.match(html, /не читает содержимое и не изменяет книгу/);
+  assert.match(html, /id="relay-status" role="status"/);
   assert.match(html, /https:\/\/appsforoffice.microsoft.com\/lib\/1\/hosted\/office.js/);
 
   // The pairing form is the only control surface, and the secret field must
@@ -48,6 +49,7 @@ test("taskpane offers pairing only, with no workbook access or runtime providers
   const main = await read(entry.slice(1));
   assert.match(main, /import "\.\/taskpane.css"/);
   assert.match(main, /PairingController/);
+  assert.match(main, /AddinTransport/);
 
   const packageJson = JSON.parse(await read("package.json"));
   assert.deepEqual(packageJson.dependencies, {
@@ -66,6 +68,8 @@ test("no pairing credential is baked into the sources or the production bundle",
     "src/taskpane/main.ts",
     "src/taskpane/pairing-controller.ts",
     "src/bridge/pairing.ts",
+    "src/bridge/relay-client.ts",
+    "src/bridge/transport.ts",
     "vite.config.ts",
   ]) {
     assert.doesNotMatch(

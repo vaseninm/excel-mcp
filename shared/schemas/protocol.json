@@ -90,6 +90,92 @@
       ],
       "description": "Authenticated relay-issued identity for one MCP stdio connection."
     },
+    "session_registration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "connection_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "active_sheet": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "resume_credential": {
+          "$ref": "#/$defs/token"
+        }
+      },
+      "required": [
+        "version",
+        "connection_id",
+        "name",
+        "active_sheet"
+      ],
+      "description": "Add-in registration for one open workbook. Name and active sheet are display metadata only and never locate a session. A supplied resume credential requests the session it proves; its presence does not prove it is authentic."
+    },
+    "session_registration_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "connection_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "resumed": {
+          "type": "boolean"
+        },
+        "resume_credential": {
+          "$ref": "#/$defs/token"
+        }
+      },
+      "required": [
+        "version",
+        "session",
+        "connection_id",
+        "resumed"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "resumed": {
+                "const": false
+              }
+            },
+            "required": [
+              "resumed"
+            ]
+          },
+          "then": {
+            "required": [
+              "resume_credential"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "resume_credential"
+              ]
+            }
+          }
+        }
+      ],
+      "description": "Relay-issued workbook session identity. A new registration returns the only copy of the resume credential; a resumed registration reuses the credential the Add-in already holds and never reissues it."
+    },
     "cell": {
       "type": "string",
       "pattern": "^\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6}$",

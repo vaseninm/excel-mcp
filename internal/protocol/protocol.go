@@ -84,6 +84,14 @@ func ValidateStreamControl(raw []byte) error { return Validate("stream_control",
 // ValidateClientRegistration validates a relay-issued MCP connection identity.
 func ValidateClientRegistration(raw []byte) error { return Validate("client_registration", raw) }
 
+// ValidateSessionRegistration validates an Add-in workbook registration request.
+func ValidateSessionRegistration(raw []byte) error { return Validate("session_registration", raw) }
+
+// ValidateSessionRegistrationResult validates a relay-issued workbook session identity.
+func ValidateSessionRegistrationResult(raw []byte) error {
+	return Validate("session_registration_result", raw)
+}
+
 // ValidateOperationStatus validates an operation status object.
 func ValidateOperationStatus(raw []byte) error { return Validate("operation_status", raw) }
 

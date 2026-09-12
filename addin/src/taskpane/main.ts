@@ -1,8 +1,16 @@
-// Taskpane entry point. It wires the pairing form to the credential store and
-// nothing else: registering a workbook session and opening the relay stream
-// belong to the Add-in transport tasks and stay unimplemented here.
+// Taskpane entry point: pair with the local relay, then register this workbook
+// as a session and hold the command stream open.
+//
+// No Excel tool handlers are registered yet, so the dispatcher answers every
+// command with UNKNOWN_TOOL. Reading and writing the workbook belong to later
+// tasks; the only workbook access here is the name and active sheet needed to
+// register.
 import "./taskpane.css";
-import { browserPairingStorage, PairingStore } from "../bridge/pairing";
+import { Dispatcher } from "../bridge/dispatcher";
+import { browserPairingStorage, type PairingCredential, PairingStore } from "../bridge/pairing";
+import { RelayClient } from "../bridge/relay-client";
+import { AddinTransport, type TransportStatus, type WorkbookIdentity } from "../bridge/transport";
+import { officeWorkbookIdentity } from "../excel/identity";
 import { PairingController, type PairingState, type PairingView } from "./pairing-controller";
 
 function required<T extends Element>(id: string): T {
@@ -11,11 +19,69 @@ function required<T extends Element>(id: string): T {
   return element as unknown as T;
 }
 
+const transportMessages: Record<TransportStatus["phase"], string> = {
+  idle: "Ожидание подключения.",
+  registering: "Регистрация книги…",
+  connected: "Книга подключена.",
+  reconnecting: "Соединение потеряно, повтор…",
+  stopped: "Отключено.",
+  failed: "Подключиться не удалось.",
+};
+
 function mount(): void {
   const form = required<HTMLFormElement>("pairing-form");
   const input = required<HTMLInputElement>("pairing-secret");
   const status = required<HTMLParagraphElement>("pairing-status");
+  const relayStatus = required<HTMLParagraphElement>("relay-status");
   const forget = required<HTMLButtonElement>("pairing-forget");
+
+  const insideExcel = typeof Excel !== "undefined" && typeof Excel.run === "function";
+  const identity: () => Promise<WorkbookIdentity> = insideExcel
+    ? officeWorkbookIdentity
+    : async () => {
+        throw new Error("Эта страница открыта вне Excel");
+      };
+
+  let transport: AddinTransport | null = null;
+
+  const showRelay = (message: string, phase: string): void => {
+    relayStatus.textContent = message;
+    relayStatus.dataset.status = phase;
+  };
+
+  const connect = (credential: PairingCredential): void => {
+    if (transport) return;
+    if (!insideExcel) {
+      showRelay("Браузерный просмотр не подключается к книге.", "idle");
+      return;
+    }
+    let client: RelayClient;
+    try {
+      // The taskpane is served by the relay itself, so its own origin is the
+      // relay origin. A plain-HTTP dev preview is rejected here by design.
+      client = new RelayClient({ origin: window.location.origin, credential });
+    } catch {
+      showRelay("Панель должна открываться с HTTPS-адреса локального сервера.", "failed");
+      return;
+    }
+    const started = new AddinTransport({
+      client,
+      dispatcher: new Dispatcher({}),
+      identity,
+      onStatus: (state) => {
+        const suffix = state.retained > 0 ? ` Ожидают отправки: ${state.retained}.` : "";
+        showRelay(transportMessages[state.phase] + suffix, state.phase);
+      },
+    });
+    transport = started;
+    void started.run();
+  };
+
+  const disconnect = (): void => {
+    transport?.stop();
+    transport = null;
+    showRelay(transportMessages.stopped, "stopped");
+  };
 
   const view: PairingView = {
     render(state: PairingState) {
@@ -32,11 +98,18 @@ function mount(): void {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     controller.submit(input.value);
+    const credential = controller.credential;
+    if (credential) connect(credential);
   });
   forget.addEventListener("click", () => {
     controller.forget();
+    disconnect();
   });
+
   controller.start();
+  const restored = controller.credential;
+  if (restored) connect(restored);
+  else showRelay(transportMessages.idle, "idle");
 }
 
 // Office.onReady resolves inside Excel; the browser-only dev preview has no

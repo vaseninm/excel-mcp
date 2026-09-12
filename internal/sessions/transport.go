@@ -15,6 +15,47 @@ type TransportBackend struct {
 	Registry *Registry
 }
 
+// RegisterSession issues a brand new workbook session. The relay chooses the
+// session id; the Add-in supplies only its connection id and display metadata.
+func (backend TransportBackend) RegisterSession(connectionID, name, activeSheet string) (relay.TransportRegistration, error) {
+	if backend.Registry == nil {
+		return relay.TransportRegistration{}, relay.ErrTransportUnavailable
+	}
+	workbook, credential, err := backend.Registry.RegisterNew(ConnectionID(connectionID), name, activeSheet)
+	if err != nil {
+		return relay.TransportRegistration{}, mapRegistrationError(err)
+	}
+	return relay.TransportRegistration{SessionID: workbook.ID, ResumeCredential: string(credential)}, nil
+}
+
+// ResumeSession restores the exact session the credential proves. Workbook
+// name and active sheet are refreshed display metadata and never select a
+// session, so two books with the same name stay unrelated.
+func (backend TransportBackend) ResumeSession(credential, connectionID, name, activeSheet string) (relay.TransportRegistration, error) {
+	if backend.Registry == nil {
+		return relay.TransportRegistration{}, relay.ErrTransportUnavailable
+	}
+	workbook, err := backend.Registry.Resume(ResumeCredential(credential), ConnectionID(connectionID), name, activeSheet)
+	if err != nil {
+		return relay.TransportRegistration{}, mapRegistrationError(err)
+	}
+	return relay.TransportRegistration{SessionID: workbook.ID, Resumed: true}, nil
+}
+
+func mapRegistrationError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, ErrResumeCredentialInvalid):
+		return fmt.Errorf("%w: %v", relay.ErrTransportCredentialRejected, err)
+	case errors.Is(err, ErrInvalidSession), errors.Is(err, ErrSessionExists):
+		return fmt.Errorf("%w: %v", relay.ErrTransportConflict, err)
+	default:
+		return fmt.Errorf("%w: %v", relay.ErrTransportUnavailable, err)
+	}
+}
+
 func (backend TransportBackend) NextDelivery(ctx context.Context, sessionID relay.SessionID, connectionID string) (relay.TransportDelivery, error) {
 	if backend.Registry == nil {
 		return relay.TransportDelivery{}, relay.ErrTransportUnavailable

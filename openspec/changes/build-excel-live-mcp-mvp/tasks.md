@@ -57,9 +57,9 @@
 ## 6. Add-in transport и первый vertical slice
 
 - [x] 6.1 Реализовать taskpane pairing form и локальное хранение введенного secret без включения его в bundle.
-- [ ] 6.2 Адаптировать MIT SSE reconnect/heartbeat/acknowledgement pattern: удерживать terminal mutation result до durable ACK relay, при reconnect повторять result POST, но не execution; покрыть stale/replayed delivery tests.
-- [ ] 6.3 Реализовать явный dispatcher с boundary validation, последовательным исполнением MCP mutations одной workbook, сериализуемыми result envelopes и normalized errors.
-- [ ] 6.4 Реализовать регистрацию независимой workbook session с именем книги и активным листом.
+- [x] 6.2 Адаптировать MIT SSE reconnect/heartbeat/acknowledgement pattern: удерживать terminal mutation result до durable ACK relay, при reconnect повторять result POST, но не execution; покрыть stale/replayed delivery tests.
+- [x] 6.3 Реализовать явный dispatcher с boundary validation, последовательным исполнением MCP mutations одной workbook, сериализуемыми result envelopes и normalized errors.
+- [x] 6.4 Реализовать регистрацию независимой workbook session с именем книги и активным листом.
 - [ ] 6.5 Перенести и адаптировать разрешенный `OfficeWorkbookAdapter`, A1 utilities и formula-safe `set_range` foundation.
 - [ ] 6.6 Реализовать минимальные handlers `get_workbook_context`, `get_selection` и small-range formula-safe `set_range`; не публиковать исполняющую запись до готовности 6.7–6.8.
 - [ ] 6.7 Реализовать минимальный typed snapshot и `restore_operation` для констант/scalar formulas и number format, регистрацию snapshot/token до mutation и footprint baseline без computed values по решению 13.
