@@ -231,3 +231,8 @@
 - `workbook` передаёт `markAllDirty: false` и пересчитывает отмеченные Excel зависимости; `full` передаёт `markAllDirty: true`, чтобы Excel пометил все ячейки каждого листа выбранной книги dirty и полностью пересчитал их. Собственного вычислителя формул нет. Оба пути требуют ExcelApi 1.6 и выполняют discovery sync перед calculation sync.
 - Инструмент опубликован как mutation с обязательным operation id. Строгий `recalculate_result` возвращает workbook scope, mode, число рассчитанных листов и summary; успешный envelope честно сообщает `recovery: unavailable` с причиной `recalculation_not_reversible`, поскольку пересчёт не меняет формулы, константы или formatting и rollback к нему неприменим.
 - Adapter/handler/contract/scaffold tests покрывают оба режима, default `workbook`, все листы, fail-before-Excel для неверного mode/requirement set, строгий result contract и наличие production handler.
+
+## 2026-09-15 — task 8.6 (Mac evidence pending)
+
+- Unit-уровень уже доказывает запрет formula-as-value для `set_range`, передачу исходного `Range` напрямую в native `copyFrom`, точные copy types, fill right destination и отдельное чтение computed destination values. Эти tests не считаются доказательством преобразования ссылок самим Excel.
+- На момент проверки Excel for Mac запущен только с пользовательской рабочей книгой «Книга3» и другой надстройкой. Она намеренно не изменялась и не использовалась как тестовый полигон. Для закрытия 8.6 нужна отдельная disposable workbook с sideload нашей текущей сборки и сценариями relative/absolute/mixed/cross-sheet formulas, fill right/down и read-after-copy computed values; до такого прогона task остаётся открытой.
