@@ -501,8 +501,12 @@ function prepareSetRange(input: SetRangeInput): SetRangePlan {
     throw new ExcelAdapterInputError("sheet must be a non-empty name");
   }
   const target = parseRangeAddress(input.range);
-  if (input.values === undefined && input.formulas === undefined) {
-    throw new ExcelAdapterInputError("set_range requires values or formulas");
+  if (
+    input.values === undefined &&
+    input.formulas === undefined &&
+    input.numberFormats === undefined
+  ) {
+    throw new ExcelAdapterInputError("set_range requires values, formulas, or number_formats");
   }
 
   const values =

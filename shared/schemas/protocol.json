@@ -326,7 +326,7 @@
           "additionalProperties": false,
           "properties": {
             "contents": {
-              "const": true
+              "type": "boolean"
             },
             "number_format": {
               "type": "boolean"
@@ -335,7 +335,21 @@
           "required": [
             "contents",
             "number_format"
-          ]
+          ],
+          "not": {
+            "properties": {
+              "contents": {
+                "const": false
+              },
+              "number_format": {
+                "const": false
+              }
+            },
+            "required": [
+              "contents",
+              "number_format"
+            ]
+          }
         }
       },
       "required": [

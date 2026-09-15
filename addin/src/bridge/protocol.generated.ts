@@ -486,7 +486,7 @@ export interface SetRangeSnapshot {
    */
   number_formats: [[string, ...string[]], ...[string, ...string[]][]];
   footprint: {
-    contents: true;
+    contents: boolean;
     number_format: boolean;
   };
 }

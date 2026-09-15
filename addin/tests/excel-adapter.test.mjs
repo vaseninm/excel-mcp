@@ -167,6 +167,77 @@ test("setRange applies a rectangular number format matrix in the same batch", as
   assert.equal(result.numberFormatCells, 2);
 });
 
+test("setRange applies number formats without rewriting cell contents", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.setRange({
+    sheet: "Data",
+    range: "A1:B1",
+    numberFormats: [["0.00", "0%"]],
+  });
+  assert.deepEqual(excel.state.operations, [{ kind: "number-format", value: [["0.00", "0%"]] }]);
+  assert.deepEqual(result, {
+    sheet: "Data",
+    address: "A1:B1",
+    rowCount: 1,
+    columnCount: 2,
+    valueCells: 0,
+    formulaCells: 0,
+    numberFormatCells: 2,
+  });
+  assert.equal(excel.state.runs, 1);
+  assert.equal(excel.state.syncs, 1);
+});
+
+test("setRange validates and applies values, formulas, and number formats in one batch", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.setRange({
+    sheet: "Data",
+    range: "B2:C3",
+    values: [
+      [1, "formula placeholder"],
+      ["=literal", 4],
+    ],
+    formulas: [
+      [null, "=B2*2"],
+      [null, null],
+    ],
+    numberFormats: [
+      ["0", "0.00"],
+      ["@", "0"],
+    ],
+  });
+  assert.deepEqual(excel.state.operations, [
+    {
+      kind: "values",
+      value: [
+        [1, "formula placeholder"],
+        ["'=literal", 4],
+      ],
+    },
+    { kind: "cell-formula", row: 0, column: 1, value: [["=B2*2"]] },
+    {
+      kind: "number-format",
+      value: [
+        ["0", "0.00"],
+        ["@", "0"],
+      ],
+    },
+  ]);
+  assert.deepEqual(result, {
+    sheet: "Data",
+    address: "B2:C3",
+    rowCount: 2,
+    columnCount: 2,
+    valueCells: 3,
+    formulaCells: 1,
+    numberFormatCells: 4,
+  });
+  assert.equal(excel.state.runs, 1);
+  assert.equal(excel.state.syncs, 1);
+});
+
 test("setRange preserves leading apostrophes instead of losing Excel text-prefixes", async () => {
   const excel = fakeExcel();
   const adapter = new OfficeWorkbookAdapter(excel.run);
@@ -214,6 +285,7 @@ test("setRange combines values and sparse formulas without formula-as-value", as
 
 test("setRange rejects ambiguous null formulas and invalid matrices before Excel.run", async () => {
   const cases = [
+    { sheet: "Data", range: "A1" },
     { sheet: "Data", range: "A1", formulas: [[null]] },
     { sheet: "Data", range: "A1:B2", values: [[1, 2]] },
     { sheet: "Data", range: "A1:B2", values: [[1], [2, 3]] },

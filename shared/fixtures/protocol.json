@@ -155,6 +155,79 @@
     }
   },
   {
+    "name": "set_range number format only",
+    "schema": "tool_set_range",
+    "valid": true,
+    "data": {
+      "operation_id": "op-format",
+      "sheet": "Revenue",
+      "range": "A1:B1",
+      "number_formats": [
+        [
+          "0.00",
+          "0%"
+        ]
+      ]
+    }
+  },
+  {
+    "name": "set_range snapshot number format only",
+    "schema": "set_range_snapshot",
+    "valid": true,
+    "data": {
+      "version": 1,
+      "sheet_id": "sheet-a",
+      "address": "A1",
+      "row_count": 1,
+      "column_count": 1,
+      "cells": [
+        [
+          {
+            "kind": "string",
+            "value": "unchanged"
+          }
+        ]
+      ],
+      "number_formats": [
+        [
+          "General"
+        ]
+      ],
+      "footprint": {
+        "contents": false,
+        "number_format": true
+      }
+    }
+  },
+  {
+    "name": "set_range snapshot rejects an empty footprint",
+    "schema": "set_range_snapshot",
+    "valid": false,
+    "data": {
+      "version": 1,
+      "sheet_id": "sheet-a",
+      "address": "A1",
+      "row_count": 1,
+      "column_count": 1,
+      "cells": [
+        [
+          {
+            "kind": "blank"
+          }
+        ]
+      ],
+      "number_formats": [
+        [
+          "General"
+        ]
+      ],
+      "footprint": {
+        "contents": false,
+        "number_format": false
+      }
+    }
+  },
+  {
     "name": "copy_range valid input",
     "schema": "tool_copy_range",
     "valid": true,

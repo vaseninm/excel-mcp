@@ -196,3 +196,10 @@
 - Одна широкая строка с длинными и требующими JSON escaping значениями принудительно разбивается по колонкам и после реальной JSON serialization восстанавливается побайтно эквивалентно исходной матрице. Многострочный широкий диапазон с per-cell formatting принудительно продолжается по обеим осям; values и formatting собираются без пропусков и дубликатов.
 - CSV continuation проверен на запятых, кавычках, CRLF внутри ячейки, Unicode и literal `=text`; test-only parser собирает страницы обратно по их абсолютным адресам. JSON и CSV oversized single-cell reads завершаются `RangePageTooLargeError` с точным адресом, `requiredBytes > limitBytes`, без cursor, усечения или повторного чтения.
 - Production pagination менять не потребовалось. Полный Add-in suite проходит: 304/304 tests.
+
+## 2026-09-15 — task 8.1
+
+- **Согласовано пользователем в режиме последовательной реализации без промежуточных вопросов.** `set_range` независимо проверяет прямоугольную размерность `values`, `formulas` и `number_formats` относительно canonical target до snapshot и `Excel.run`; ошибка любой матрицы даёт `INVALID_ARGUMENTS`/`not_applied` и не создаёт recovery state.
+- Перед одним `context.sync()` могут быть одновременно назначены values, sparse/full native formulas и number formats. Formula-like literals остаются на values path с Excel text prefix, а итоговый summary считает фактические value/formula/number-format cells.
+- Устранено расхождение со схемой: number-format-only запись теперь разрешена и не обращается к `Range.values`/`Range.formulas`. Recovery footprint получил независимый boolean `contents`; format-only restore сравнивает и восстанавливает только number formats и не перезаписывает более позднюю ручную правку содержимого. Пустой footprint отклоняется общей схемой.
+- Добавлены общие protocol fixtures и adapter/handler/recovery tests для format-only, всех трёх матриц в одном batch и независимых ошибок размерности. Полные suite/lint/typecheck/build и strict OpenSpec validation выполняются перед коммитом задачи.

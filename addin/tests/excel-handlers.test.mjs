@@ -515,6 +515,51 @@ test("minimal set handler accepts number formats but still refuses richer format
   assert.equal(fake.calls.length, 1);
 });
 
+test("set handler accepts number-format-only writes and validates every matrix before recovery", async () => {
+  const fake = fakeAdapter();
+  const snapshots = fakeRecovery();
+  const handler = createSetRangeHandler(fake.adapter, snapshots.recovery);
+  await handler({
+    args: { sheet: "Data", range: "A1:B1", number_formats: [["0.00", "0%"]] },
+    operationId: "op-format",
+    session: "session-a",
+    tool: "set_range",
+    requestId: "request-format",
+    nonce: "nonce-format",
+    deliveryId: "delivery-format",
+    connectionId: "addin-1",
+  });
+  assert.deepEqual(fake.calls, [
+    ["set", { sheet: "Data", range: "A1:B1", numberFormats: [["0.00", "0%"]] }],
+  ]);
+  assert.deepEqual(snapshots.calls[0], [
+    "prepare",
+    "op-format",
+    "addin-1",
+    { sheet: "Data", range: "A1:B1", numberFormats: [["0.00", "0%"]] },
+  ]);
+
+  const invalid = [{ values: [[1]] }, { formulas: [["=1"]] }, { number_formats: [["0"]] }];
+  for (const [index, fields] of invalid.entries()) {
+    await assert.rejects(
+      () =>
+        handler({
+          args: { sheet: "Data", range: "A1:B1", ...fields },
+          operationId: `op-invalid-${index}`,
+          session: "session-a",
+          tool: "set_range",
+          requestId: `request-invalid-${index}`,
+          nonce: `nonce-invalid-${index}`,
+          deliveryId: `delivery-invalid-${index}`,
+          connectionId: "addin-1",
+        }),
+      (error) => error.code === "INVALID_ARGUMENTS" && error.mutationOutcome === "not_applied",
+    );
+  }
+  assert.equal(fake.calls.length, 1, "invalid matrices never reach the adapter");
+  assert.equal(snapshots.calls.length, 2, "invalid matrices never create snapshots");
+});
+
 test("snapshot preparation failure proves the target write did not start", async () => {
   const fake = fakeAdapter();
   const handler = createSetRangeHandler(fake.adapter, {

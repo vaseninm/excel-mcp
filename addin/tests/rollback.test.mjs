@@ -67,6 +67,7 @@ test("typed snapshots distinguish formula-like text from exact A1 formulas", () 
     range,
     [{ rowIndex: 0, columnIndex: 1, rowCount: 1, columnCount: 1 }],
     true,
+    true,
   );
   assert.deepEqual(typed.cells, [
     [
@@ -90,13 +91,14 @@ test("unsupported/error cell types and invalid formula masks fail closed", () =>
     valueTypes: [["Error"]],
     numberFormat: [["General"]],
   };
-  assert.throws(() => snapshotFromLoadedRange("sheet-1", base, [], false), /value type/);
+  assert.throws(() => snapshotFromLoadedRange("sheet-1", base, [], true, false), /value type/);
   assert.throws(
     () =>
       snapshotFromLoadedRange(
         "sheet-1",
         { ...base, valueTypes: [["Double"]], values: [[1]], formulas: [[1]] },
         [{ rowIndex: 2, columnIndex: 0, rowCount: 1, columnCount: 1 }],
+        true,
         false,
       ),
     /outside the target range/,
@@ -174,6 +176,28 @@ test("footprint comparison ignores number formats unless the write touched them"
   assert.equal(
     sameSnapshotFootprint(
       { ...changedFormat, footprint: { contents: true, number_format: true } },
+      { ...baseline, footprint: { contents: true, number_format: true } },
+    ),
+    false,
+  );
+});
+
+test("footprint comparison ignores contents when a format-only write did not touch them", () => {
+  const baseline = snapshot({ footprint: { contents: false, number_format: true } });
+  const changedContents = snapshot({
+    footprint: { contents: false, number_format: true },
+    cells: [
+      [{ kind: "string", value: "manual edit" }, { kind: "blank" }],
+      [
+        { kind: "boolean", value: false },
+        { kind: "number", value: 99 },
+      ],
+    ],
+  });
+  assert.equal(sameSnapshotFootprint(changedContents, baseline), true);
+  assert.equal(
+    sameSnapshotFootprint(
+      { ...changedContents, footprint: { contents: true, number_format: true } },
       { ...baseline, footprint: { contents: true, number_format: true } },
     ),
     false,
@@ -554,6 +578,37 @@ test("Office recovery store round-trips inert snapshot, baseline and exact resto
     excel.state.recoveryRows.slice(1).some((row) => row[0] === "snapshot-1"),
     false,
   );
+});
+
+test("format-only recovery restores number formats without overwriting later contents", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const original = await store.captureAndStore("snapshot-format", {
+    sheet: "Data",
+    range: "A1:B2",
+    numberFormats: [
+      ["0", "0"],
+      ["0", "0"],
+    ],
+  });
+  assert.deepEqual(original.footprint, { contents: false, number_format: true });
+
+  excel.state.target.numberFormat = [
+    ["0", "0"],
+    ["0", "0"],
+  ];
+  await store.captureBaseline("snapshot-format", original);
+  excel.state.target.values[0][0] = "manual edit";
+  excel.state.target.formulas[0][0] = "manual edit";
+  excel.state.target.valueTypes[0][0] = "String";
+
+  await store.restore("snapshot-format", await digestSnapshot(original));
+  assert.equal(excel.state.target.values[0][0], "manual edit");
+  assert.equal(excel.state.target.formulas[0][0], "manual edit");
+  assert.deepEqual(excel.state.target.numberFormat, [
+    ["General", "0.00"],
+    ["General", "General"],
+  ]);
 });
 
 test("host-verified restorer authorizes, restores, commits and only then cleans up", async () => {

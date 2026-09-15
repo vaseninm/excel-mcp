@@ -84,7 +84,7 @@
 
 ## 8. Запись, копирование, форматирование и расчет
 
-- [ ] 8.1 Завершить `set_range`: независимая валидация размерностей values/formulas/number formats и одновременное применение переданных частей.
+- [x] 8.1 Завершить `set_range`: независимая валидация размерностей values/formulas/number formats и одновременное применение переданных частей.
 - [ ] 8.2 Реализовать formatting mapper для font, fill, number format, alignment, wrap, borders, row/column size и autofit.
 - [ ] 8.3 После записи загружать computed values и возвращать workbook/sheet/affected range/summary/after metadata.
 - [ ] 8.4 Реализовать `copy_range` modes `all`, `values`, `formulas`, `formats` через native Excel copy behavior.

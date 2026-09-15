@@ -210,6 +210,7 @@ export class OfficeRecoveryStore {
     const snapshot = await this.#capture(
       input.sheet,
       target.address,
+      input.values !== undefined || input.formulas !== undefined,
       input.numberFormats !== undefined,
     );
     await this.#writePart(snapshotId, "snapshot", snapshot);
@@ -261,6 +262,7 @@ export class OfficeRecoveryStore {
     const captured = await this.#capture(
       reference.sheet_id,
       reference.address,
+      reference.footprint.contents,
       reference.footprint.number_format,
     );
     if (
@@ -277,6 +279,7 @@ export class OfficeRecoveryStore {
   async #capture(
     sheetNameOrId: string,
     address: string,
+    contentsFootprint: boolean,
     numberFormatFootprint: boolean,
   ): Promise<SetRangeSnapshot> {
     if (!this.#supportsApi()) {
@@ -322,7 +325,13 @@ export class OfficeRecoveryStore {
         await context.sync();
         formulaRanges = formulaAreas.areas.items;
       }
-      return snapshotFromLoadedRange(worksheet.id, range, formulaRanges, numberFormatFootprint);
+      return snapshotFromLoadedRange(
+        worksheet.id,
+        range,
+        formulaRanges,
+        contentsFootprint,
+        numberFormatFootprint,
+      );
     });
   }
 
@@ -330,14 +339,16 @@ export class OfficeRecoveryStore {
     await this.#run(async (context) => {
       const worksheet = context.workbook.worksheets.getItem(snapshot.sheet_id);
       const range = worksheet.getRange(snapshot.address);
-      range.clear("Contents");
-      for (let row = 0; row < snapshot.row_count; row += 1) {
-        for (let column = 0; column < snapshot.column_count; column += 1) {
-          const value = snapshot.cells[row]?.[column];
-          if (!value || value.kind === "blank") continue;
-          const cell = range.getCell(row, column);
-          if (value.kind === "formula") cell.formulas = [[value.formula]];
-          else cell.values = [[escapeFormulaLikeLiteral(value.value)]];
+      if (snapshot.footprint.contents) {
+        range.clear("Contents");
+        for (let row = 0; row < snapshot.row_count; row += 1) {
+          for (let column = 0; column < snapshot.column_count; column += 1) {
+            const value = snapshot.cells[row]?.[column];
+            if (!value || value.kind === "blank") continue;
+            const cell = range.getCell(row, column);
+            if (value.kind === "formula") cell.formulas = [[value.formula]];
+            else cell.values = [[escapeFormulaLikeLiteral(value.value)]];
+          }
         }
       }
       if (snapshot.footprint.number_format)
@@ -458,6 +469,7 @@ export function snapshotFromLoadedRange(
   sheetId: string,
   range: Excel.Range,
   formulaRanges: readonly Excel.Range[],
+  contentsFootprint: boolean,
   numberFormatFootprint: boolean,
 ): SetRangeSnapshot {
   const snapshot = {
@@ -473,7 +485,7 @@ export function snapshotFromLoadedRange(
       range.rowCount,
       range.columnCount,
     ),
-    footprint: { contents: true, number_format: numberFormatFootprint },
+    footprint: { contents: contentsFootprint, number_format: numberFormatFootprint },
   } as SetRangeSnapshot;
   assertValid("set_range snapshot", validateSchema("set_range_snapshot", snapshot));
   return snapshot;
@@ -580,9 +592,11 @@ export function sameSnapshotFootprint(left: SetRangeSnapshot, right: SetRangeSna
     left.sheet_id !== right.sheet_id ||
     left.address !== right.address ||
     left.row_count !== right.row_count ||
-    left.column_count !== right.column_count ||
-    JSON.stringify(left.cells) !== JSON.stringify(right.cells)
+    left.column_count !== right.column_count
   ) {
+    return false;
+  }
+  if (right.footprint.contents && JSON.stringify(left.cells) !== JSON.stringify(right.cells)) {
     return false;
   }
   return (
