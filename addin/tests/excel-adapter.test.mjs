@@ -185,6 +185,69 @@ function fakeExcel() {
   return { run, state };
 }
 
+function fakeCopyExcel() {
+  const state = {
+    runs: 0,
+    syncs: 0,
+    rangeCalls: [],
+    copyCalls: [],
+    afterValues: null,
+  };
+  const sheets = new Map();
+  const worksheet = (name) => {
+    if (sheets.has(name)) return sheets.get(name);
+    const sheet = {
+      id: `sheet-${name.toLowerCase().replaceAll(" ", "-")}`,
+      name,
+      load() {},
+      getRange(address) {
+        const parsed = parseRangeAddress(address);
+        state.rangeCalls.push([name, parsed.address]);
+        const range = {
+          sheet: name,
+          address: `${name}!${parsed.address}`,
+          rowCount: parsed.rowCount,
+          columnCount: parsed.columnCount,
+          load() {},
+          get values() {
+            return structuredClone(
+              state.afterValues ??
+                Array.from({ length: parsed.rowCount }, () => Array(parsed.columnCount).fill(null)),
+            );
+          },
+          copyFrom(source, copyType, skipBlanks, transpose) {
+            state.copyCalls.push({
+              source,
+              destination: range,
+              copyType,
+              skipBlanks,
+              transpose,
+            });
+          },
+        };
+        return range;
+      },
+    };
+    sheets.set(name, sheet);
+    return sheet;
+  };
+  const context = {
+    workbook: {
+      name: "Book.xlsx",
+      load() {},
+      worksheets: { getItem: worksheet },
+    },
+    async sync() {
+      state.syncs += 1;
+    },
+  };
+  const run = async (batch) => {
+    state.runs += 1;
+    return batch(context);
+  };
+  return { run, state };
+}
+
 test("setRange keeps formula-like values on the values path and escapes Excel coercion", async () => {
   const excel = fakeExcel();
   const adapter = new OfficeWorkbookAdapter(excel.run);
@@ -549,6 +612,123 @@ test("setRange rejects ambiguous null formulas and invalid matrices before Excel
     const adapter = new OfficeWorkbookAdapter(excel.run);
     await assert.rejects(() => adapter.setRange(input), ExcelAdapterInputError);
     assert.equal(excel.state.runs, 0, JSON.stringify(input));
+  }
+});
+
+test("copyRange maps every mode to native Excel copyFrom and returns the live destination", async () => {
+  const modes = new Map([
+    ["all", "All"],
+    ["values", "Values"],
+    ["formulas", "Formulas"],
+    ["formats", "Formats"],
+  ]);
+  for (const [mode, copyType] of modes) {
+    const excel = fakeCopyExcel();
+    excel.state.afterValues = [[11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]];
+    const adapter = new OfficeWorkbookAdapter(excel.run);
+    const result = await adapter.copyRange({
+      source: { sheet: "Inputs", range: "$B$10" },
+      destination: { sheet: "Forecast", range: "$M$10:C$10" },
+      mode,
+    });
+
+    assert.deepEqual(excel.state.rangeCalls, [
+      ["Inputs", "B10"],
+      ["Forecast", "C10:M10"],
+    ]);
+    assert.equal(excel.state.copyCalls.length, 1);
+    const call = excel.state.copyCalls[0];
+    assert.equal(call.source.sheet, "Inputs");
+    assert.equal(call.source.address, "Inputs!B10");
+    assert.equal(call.destination.sheet, "Forecast");
+    assert.equal(call.destination.address, "Forecast!C10:M10");
+    assert.equal(call.copyType, copyType);
+    assert.equal(call.skipBlanks, false);
+    assert.equal(call.transpose, false);
+    assert.deepEqual(result, {
+      workbook: "Book.xlsx",
+      mode,
+      source: {
+        sheet: "Inputs",
+        sheetId: "sheet-inputs",
+        address: "B10",
+      },
+      destination: {
+        sheet: "Forecast",
+        sheetId: "sheet-forecast",
+        address: "C10:M10",
+        rowCount: 1,
+        columnCount: 11,
+        values: excel.state.afterValues,
+      },
+    });
+    assert.equal(excel.state.runs, 1);
+    assert.equal(excel.state.syncs, 2, "copy and after-read use separate syncs");
+  }
+});
+
+test("copyRange defaults to native All mode", async () => {
+  const excel = fakeCopyExcel();
+  excel.state.afterValues = [[42]];
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.copyRange({
+    source: { sheet: "Data", range: "A1" },
+    destination: { sheet: "Data", range: "B1" },
+  });
+  assert.equal(excel.state.copyCalls[0].copyType, "All");
+  assert.equal(result.mode, "all");
+});
+
+test("copyRange rejects invalid inputs and unavailable native copy before Excel.run", async () => {
+  const cases = [
+    {
+      source: { sheet: "", range: "A1" },
+      destination: { sheet: "Data", range: "B1" },
+    },
+    {
+      source: { sheet: "Data" },
+      destination: { sheet: "Data", range: "B1" },
+    },
+    {
+      source: { sheet: "Data", range: "A:A" },
+      destination: { sheet: "Data", range: "B1" },
+    },
+    {
+      source: { sheet: "Data", range: "A1" },
+      destination: { sheet: "Data" },
+    },
+    {
+      source: { sheet: "Data", range: "A1" },
+      destination: { sheet: "Data", range: "B1" },
+      mode: "unsupported",
+    },
+  ];
+  for (const input of cases) {
+    const excel = fakeCopyExcel();
+    const adapter = new OfficeWorkbookAdapter(excel.run);
+    await assert.rejects(() => adapter.copyRange(input));
+    assert.equal(excel.state.runs, 0, JSON.stringify(input));
+  }
+
+  const excel = fakeCopyExcel();
+  const previousOffice = globalThis.Office;
+  globalThis.Office = {
+    context: { requirements: { isSetSupported: () => false } },
+  };
+  try {
+    const adapter = new OfficeWorkbookAdapter(excel.run);
+    await assert.rejects(
+      () =>
+        adapter.copyRange({
+          source: { sheet: "Data", range: "A1" },
+          destination: { sheet: "Data", range: "B1" },
+        }),
+      ExcelAdapterCapabilityError,
+    );
+    assert.equal(excel.state.runs, 0);
+  } finally {
+    if (previousOffice === undefined) delete globalThis.Office;
+    else globalThis.Office = previousOffice;
   }
 });
 

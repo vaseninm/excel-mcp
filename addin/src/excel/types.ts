@@ -4,7 +4,7 @@
  * 5bd3d3e4d3fd62bd997992b2e0a4003ecfb595eb.
  */
 
-import type { Format } from "../bridge/protocol.generated";
+import type { Format, ToolCopyRange } from "../bridge/protocol.generated";
 
 export type PrimitiveCellValue = string | number | boolean | null;
 export type ValueMatrix = readonly (readonly PrimitiveCellValue[])[];
@@ -33,6 +33,36 @@ export interface SetRangeResult {
   readonly formulaCells: number;
   readonly numberFormatCells: number;
   readonly after: {
+    readonly address: string;
+    readonly rowCount: number;
+    readonly columnCount: number;
+    readonly values: ValueMatrix;
+  };
+}
+
+export interface CopyRangeInput {
+  readonly source: {
+    readonly sheet: string;
+    readonly range: string;
+  };
+  readonly destination: {
+    readonly sheet: string;
+    readonly range: string;
+  };
+  readonly mode?: NonNullable<ToolCopyRange["mode"]>;
+}
+
+export interface CopyRangeResult {
+  readonly workbook: string;
+  readonly mode: NonNullable<ToolCopyRange["mode"]>;
+  readonly source: {
+    readonly sheet: string;
+    readonly sheetId: string;
+    readonly address: string;
+  };
+  readonly destination: {
+    readonly sheet: string;
+    readonly sheetId: string;
     readonly address: string;
     readonly rowCount: number;
     readonly columnCount: number;
@@ -221,4 +251,5 @@ export interface WorkbookAdapter {
   scanFindRange(input: FindCellScanInput): Promise<FindCellScanResult>;
   inspectFormula(input: InspectFormulaInput): Promise<InspectFormulaResult>;
   setRange(input: SetRangeInput): Promise<SetRangeResult>;
+  copyRange(input: CopyRangeInput): Promise<CopyRangeResult>;
 }

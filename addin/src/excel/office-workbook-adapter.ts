@@ -17,6 +17,8 @@ import {
   RangeFormattingInputError,
 } from "./formatting";
 import type {
+  CopyRangeInput,
+  CopyRangeResult,
   FindCellScanInput,
   FindCellScanResult,
   FormulaDependency,
@@ -36,6 +38,13 @@ import type {
   WorkbookContextOptions,
   WorkbookContextResult,
 } from "./types";
+
+const copyTypes = {
+  all: "All",
+  values: "Values",
+  formulas: "Formulas",
+  formats: "Formats",
+} as const satisfies Record<NonNullable<CopyRangeInput["mode"]>, string>;
 
 export class ExcelAdapterInputError extends Error {
   readonly code = "INVALID_ARGUMENTS";
@@ -510,6 +519,110 @@ export class OfficeWorkbookAdapter implements WorkbookAdapter {
       };
     });
   }
+
+  async copyRange(input: CopyRangeInput): Promise<CopyRangeResult> {
+    const plan = prepareCopyRange(input);
+    if (!supportsExcelApi("1.9")) {
+      throw new ExcelAdapterCapabilityError("Native range copy requires ExcelApi 1.9");
+    }
+    return this.#run(async (context) => {
+      const sourceSheet = context.workbook.worksheets.getItem(plan.source.sheet);
+      const destinationSheet = context.workbook.worksheets.getItem(plan.destination.sheet);
+      const source = sourceSheet.getRange(plan.source.address);
+      const destination = destinationSheet.getRange(plan.destination.address);
+      destination.copyFrom(source, plan.copyType as Excel.RangeCopyType, false, false);
+      await context.sync();
+
+      context.workbook.load("name");
+      sourceSheet.load("id,name");
+      destinationSheet.load("id,name");
+      destination.load("address,rowCount,columnCount,values");
+      await context.sync();
+      const destinationAddress = parseRangeAddress(localAddress(destination.address)).address;
+      if (
+        destinationAddress !== plan.destination.address ||
+        destination.rowCount !== plan.destination.rowCount ||
+        destination.columnCount !== plan.destination.columnCount
+      ) {
+        throw new Error("Excel returned unexpected copy_range destination geometry");
+      }
+      const values = validateAfterValues(
+        destination.values,
+        destination.rowCount,
+        destination.columnCount,
+        "copy_range",
+      );
+      return {
+        workbook: context.workbook.name,
+        mode: plan.mode,
+        source: {
+          sheet: sourceSheet.name,
+          sheetId: sourceSheet.id,
+          address: plan.source.address,
+        },
+        destination: {
+          sheet: destinationSheet.name,
+          sheetId: destinationSheet.id,
+          address: destinationAddress,
+          rowCount: destination.rowCount,
+          columnCount: destination.columnCount,
+          values,
+        },
+      };
+    });
+  }
+}
+
+interface CopyRangePlan {
+  readonly source: { readonly sheet: string; readonly address: string };
+  readonly destination: {
+    readonly sheet: string;
+    readonly address: string;
+    readonly rowCount: number;
+    readonly columnCount: number;
+  };
+  readonly mode: NonNullable<CopyRangeInput["mode"]>;
+  readonly copyType: string;
+}
+
+export function validateCopyRangeInput(input: CopyRangeInput): void {
+  prepareCopyRange(input);
+}
+
+function prepareCopyRange(input: CopyRangeInput): CopyRangePlan {
+  const sourceSheet = requiredSheet(input.source?.sheet, "source.sheet");
+  const destinationSheet = requiredSheet(input.destination?.sheet, "destination.sheet");
+  const source = requiredRange(input.source?.range, "source.range");
+  const destination = requiredRange(input.destination?.range, "destination.range");
+  const mode = input.mode ?? "all";
+  if (!Object.hasOwn(copyTypes, mode)) {
+    throw new ExcelAdapterInputError("copy_range mode is not supported");
+  }
+  return {
+    source: { sheet: sourceSheet, address: source.address },
+    destination: {
+      sheet: destinationSheet,
+      address: destination.address,
+      rowCount: destination.rowCount,
+      columnCount: destination.columnCount,
+    },
+    mode,
+    copyType: copyTypes[mode],
+  };
+}
+
+function requiredSheet(value: unknown, path: string): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new ExcelAdapterInputError(`${path} must be a non-empty name`);
+  }
+  return value;
+}
+
+function requiredRange(value: unknown, path: string): ReturnType<typeof parseRangeAddress> {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new ExcelAdapterInputError(`${path} must be a non-empty A1 range`);
+  }
+  return parseRangeAddress(value);
 }
 
 interface SetRangePlan {
@@ -685,13 +798,14 @@ function validateAfterValues(
   matrix: unknown,
   rows: number,
   columns: number,
+  operation = "set_range",
 ): PrimitiveCellValue[][] {
   if (!Array.isArray(matrix) || matrix.length !== rows) {
-    throw new Error("Excel returned an invalid set_range after-read values matrix");
+    throw new Error(`Excel returned an invalid ${operation} after-read values matrix`);
   }
   return matrix.map((row) => {
     if (!Array.isArray(row) || row.length !== columns) {
-      throw new Error("Excel returned an invalid set_range after-read values matrix");
+      throw new Error(`Excel returned an invalid ${operation} after-read values matrix`);
     }
     return row.map((value) => {
       if (
@@ -702,7 +816,7 @@ function validateAfterValues(
       ) {
         return value;
       }
-      throw new Error("Excel returned a non-scalar set_range after-read value");
+      throw new Error(`Excel returned a non-scalar ${operation} after-read value`);
     });
   });
 }
@@ -737,7 +851,7 @@ function primitiveCellValue(value: unknown): PrimitiveCellValue {
   throw new Error("Excel returned a non-scalar inspect_formula value");
 }
 
-function supportsExcelApi(version: "1.12" | "1.13"): boolean {
+function supportsExcelApi(version: "1.9" | "1.12" | "1.13"): boolean {
   return (
     typeof Office === "undefined" || Office.context.requirements.isSetSupported("ExcelApi", version)
   );
