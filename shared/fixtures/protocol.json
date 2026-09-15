@@ -228,6 +228,51 @@
     }
   },
   {
+    "name": "set_range result includes computed after values",
+    "schema": "set_range_result",
+    "valid": true,
+    "data": {
+      "success": true,
+      "workbook": "Book.xlsx",
+      "sheet": "Revenue",
+      "sheet_id": "{00000000-0000-0000-0000-000000000001}",
+      "affected_range": "B10",
+      "summary": "Updated B10: 1 formula cells",
+      "after": {
+        "address": "B10",
+        "row_count": 1,
+        "column_count": 1,
+        "values": [
+          [
+            45
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "name": "set_range result requires summary",
+    "schema": "set_range_result",
+    "valid": false,
+    "data": {
+      "success": true,
+      "workbook": "Book.xlsx",
+      "sheet": "Revenue",
+      "sheet_id": "sheet-a",
+      "affected_range": "B10",
+      "after": {
+        "address": "B10",
+        "row_count": 1,
+        "column_count": 1,
+        "values": [
+          [
+            45
+          ]
+        ]
+      }
+    }
+  },
+  {
     "name": "copy_range valid input",
     "schema": "tool_copy_range",
     "valid": true,

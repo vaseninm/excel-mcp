@@ -78,7 +78,30 @@ function fakeAdapter() {
       },
       async setRange(input) {
         calls.push(["set", input]);
-        return { sheet: input.sheet, address: input.range, rowCount: 1, columnCount: 1 };
+        const source = input.values ?? input.formulas ?? input.numberFormats ?? [[null]];
+        const rowCount = source.length;
+        const columnCount = source[0].length;
+        const formulaCells = (input.formulas ?? [])
+          .flat()
+          .filter((formula) => formula !== null).length;
+        return {
+          workbook: "Book.xlsx",
+          sheet: input.sheet,
+          sheetId: "sheet-data",
+          address: input.range,
+          rowCount,
+          columnCount,
+          valueCells: input.values === undefined ? 0 : rowCount * columnCount - formulaCells,
+          formulaCells,
+          numberFormatCells: input.numberFormats === undefined ? 0 : rowCount * columnCount,
+          after: {
+            address: input.range,
+            rowCount,
+            columnCount,
+            values:
+              input.values ?? Array.from({ length: rowCount }, () => Array(columnCount).fill(42)),
+          },
+        };
       },
     },
   };
@@ -471,6 +494,20 @@ test("formula-safe set handler exists for tests but is absent from the read tabl
     ["prepare", "op-1", "addin-1", { sheet: "Data", range: "B10", formulas: [["=A1"]] }],
     ["baseline", "snapshot-1"],
   ]);
+  assert.deepEqual(outcome.result, {
+    success: true,
+    workbook: "Book.xlsx",
+    sheet: "Data",
+    sheet_id: "sheet-data",
+    affected_range: "B10",
+    summary: "Updated B10: 1 formula cells",
+    after: {
+      address: "B10",
+      row_count: 1,
+      column_count: 1,
+      values: [[42]],
+    },
+  });
   assert.equal(outcome.mutation.outcome, "applied");
   assert.deepEqual(outcome.mutation.recovery, {
     state: "ready",

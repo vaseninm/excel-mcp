@@ -46,6 +46,9 @@ refresh — изменение. Регистрация схем не публи�
   использует canonical lower-snake значения схемы; один edge задаётся не более
   одного раза. `autofit_rows`/`autofit_columns` — одноразовые флаги только со
   значением `true` и не совмещаются с фиксированным размером той же оси.
+  Успешный ответ проходит `set_range_result`: `success`, workbook/sheet identity,
+  `affected_range`, краткий `summary` и `after` с адресом, размерностью и live
+  computed values, прочитанными из Excel отдельным batch после write sync.
 - `modify_sheet`: `name` — целевой/создаваемый лист; для rename — `new_name`.
 - `modify_structure`: строковые операции используют `row` (с 1) и `count`,
   столбцовые — `column` (буквы) и `count`; размеры — `height`/`width`.

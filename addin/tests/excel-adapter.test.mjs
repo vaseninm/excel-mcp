@@ -50,6 +50,7 @@ function fakeExcel() {
     sheets: [],
     ranges: [],
     operations: [],
+    afterValues: null,
   };
   const font = {
     set name(value) {
@@ -118,6 +119,16 @@ function fakeExcel() {
   };
   const range = {
     format,
+    address: "Data!A1",
+    rowCount: 1,
+    columnCount: 1,
+    load() {},
+    get values() {
+      return structuredClone(
+        state.afterValues ??
+          Array.from({ length: range.rowCount }, () => Array(range.columnCount).fill(null)),
+      );
+    },
     set values(value) {
       state.operations.push({ kind: "values", value: structuredClone(value) });
     },
@@ -142,12 +153,21 @@ function fakeExcel() {
   };
   const context = {
     workbook: {
+      name: "Book.xlsx",
+      load() {},
       worksheets: {
         getItem(name) {
           state.sheets.push(name);
           return {
+            id: "sheet-data",
+            name,
+            load() {},
             getRange(address) {
               state.ranges.push(address);
+              const parsed = parseRangeAddress(address);
+              range.address = `${name}!${parsed.address}`;
+              range.rowCount = parsed.rowCount;
+              range.columnCount = parsed.columnCount;
               return range;
             },
           };
@@ -172,6 +192,7 @@ test("setRange keeps formula-like values on the values path and escapes Excel co
     ["=text", "+caption"],
     ["-identifier", 7],
   ];
+  excel.state.afterValues = structuredClone(values);
   const result = await adapter.setRange({ sheet: "Data", range: "$B$2:A1", values });
 
   assert.deepEqual(
@@ -192,16 +213,24 @@ test("setRange keeps formula-like values on the values path and escapes Excel co
     },
   ]);
   assert.deepEqual(result, {
+    workbook: "Book.xlsx",
     sheet: "Data",
+    sheetId: "sheet-data",
     address: "A1:B2",
     rowCount: 2,
     columnCount: 2,
     valueCells: 4,
     formulaCells: 0,
     numberFormatCells: 0,
+    after: {
+      address: "A1:B2",
+      rowCount: 2,
+      columnCount: 2,
+      values,
+    },
   });
   assert.equal(excel.state.runs, 1);
-  assert.equal(excel.state.syncs, 1);
+  assert.equal(excel.state.syncs, 2);
 });
 
 test("setRange writes formulas only through the native formulas API", async () => {
@@ -215,6 +244,44 @@ test("setRange writes formulas only through the native formulas API", async () =
   assert.deepEqual(excel.state.operations, [
     { kind: "formulas", value: [["=SUM(A2:A9)", "=$A$1"]] },
   ]);
+});
+
+test("setRange returns Excel-computed values from a separate after-read", async () => {
+  const excel = fakeExcel();
+  excel.state.afterValues = [[45]];
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.setRange({
+    sheet: "Data",
+    range: "B10",
+    formulas: [["=SUM(B2:B9)"]],
+  });
+  assert.deepEqual(result.after, {
+    address: "B10",
+    rowCount: 1,
+    columnCount: 1,
+    values: [[45]],
+  });
+  assert.equal(result.workbook, "Book.xlsx");
+  assert.equal(result.sheet, "Data");
+  assert.equal(result.sheetId, "sheet-data");
+  assert.equal(excel.state.syncs, 2, "the second batch reads the post-write Excel value");
+});
+
+test("setRange rejects a malformed after-read instead of returning unverifiable success", async () => {
+  const excel = fakeExcel();
+  excel.state.afterValues = [[45]];
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  await assert.rejects(
+    () =>
+      adapter.setRange({
+        sheet: "Data",
+        range: "A1:B1",
+        values: [[1, 2]],
+      }),
+    /after-read values matrix/,
+  );
+  assert.deepEqual(excel.state.operations, [{ kind: "values", value: [[1, 2]] }]);
+  assert.equal(excel.state.syncs, 2);
 });
 
 test("setRange applies a rectangular number format matrix in the same batch", async () => {
@@ -235,6 +302,7 @@ test("setRange applies a rectangular number format matrix in the same batch", as
 
 test("setRange applies number formats without rewriting cell contents", async () => {
   const excel = fakeExcel();
+  excel.state.afterValues = [[1, 2]];
   const adapter = new OfficeWorkbookAdapter(excel.run);
   const result = await adapter.setRange({
     sheet: "Data",
@@ -243,20 +311,32 @@ test("setRange applies number formats without rewriting cell contents", async ()
   });
   assert.deepEqual(excel.state.operations, [{ kind: "number-format", value: [["0.00", "0%"]] }]);
   assert.deepEqual(result, {
+    workbook: "Book.xlsx",
     sheet: "Data",
+    sheetId: "sheet-data",
     address: "A1:B1",
     rowCount: 1,
     columnCount: 2,
     valueCells: 0,
     formulaCells: 0,
     numberFormatCells: 2,
+    after: {
+      address: "A1:B1",
+      rowCount: 1,
+      columnCount: 2,
+      values: [[1, 2]],
+    },
   });
   assert.equal(excel.state.runs, 1);
-  assert.equal(excel.state.syncs, 1);
+  assert.equal(excel.state.syncs, 2);
 });
 
 test("setRange validates and applies values, formulas, and number formats in one batch", async () => {
   const excel = fakeExcel();
+  excel.state.afterValues = [
+    [1, 2],
+    ["=literal", 4],
+  ];
   const adapter = new OfficeWorkbookAdapter(excel.run);
   const result = await adapter.setRange({
     sheet: "Data",
@@ -292,19 +372,30 @@ test("setRange validates and applies values, formulas, and number formats in one
     },
   ]);
   assert.deepEqual(result, {
+    workbook: "Book.xlsx",
     sheet: "Data",
+    sheetId: "sheet-data",
     address: "B2:C3",
     rowCount: 2,
     columnCount: 2,
     valueCells: 3,
     formulaCells: 1,
     numberFormatCells: 4,
+    after: {
+      address: "B2:C3",
+      rowCount: 2,
+      columnCount: 2,
+      values: [
+        [1, 2],
+        ["=literal", 4],
+      ],
+    },
   });
   assert.equal(excel.state.runs, 1);
-  assert.equal(excel.state.syncs, 1);
+  assert.equal(excel.state.syncs, 2);
 });
 
-test("setRange maps the complete supported visual format before one sync", async () => {
+test("setRange maps the complete supported visual format before the write sync", async () => {
   const excel = fakeExcel();
   const adapter = new OfficeWorkbookAdapter(excel.run);
   const result = await adapter.setRange({
@@ -360,7 +451,7 @@ test("setRange maps the complete supported visual format before one sync", async
   ]);
   assert.equal(result.numberFormatCells, 4);
   assert.equal(excel.state.runs, 1);
-  assert.equal(excel.state.syncs, 1);
+  assert.equal(excel.state.syncs, 2);
 });
 
 test("setRange maps row and column autofit as explicit one-shot operations", async () => {
@@ -372,7 +463,7 @@ test("setRange maps row and column autofit as explicit one-shot operations", asy
     format: { autofit_rows: true, autofit_columns: true },
   });
   assert.deepEqual(excel.state.operations, [{ kind: "autofit-rows" }, { kind: "autofit-columns" }]);
-  assert.equal(excel.state.syncs, 1);
+  assert.equal(excel.state.syncs, 2);
 });
 
 test("setRange preserves leading apostrophes instead of losing Excel text-prefixes", async () => {
@@ -417,7 +508,7 @@ test("setRange combines values and sparse formulas without formula-as-value", as
   assert.equal(result.valueCells, 2);
   assert.equal(result.formulaCells, 2);
   assert.equal(excel.state.runs, 1);
-  assert.equal(excel.state.syncs, 1);
+  assert.equal(excel.state.syncs, 2);
 });
 
 test("setRange rejects ambiguous null formulas and invalid matrices before Excel.run", async () => {

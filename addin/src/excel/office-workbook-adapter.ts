@@ -475,8 +475,23 @@ export class OfficeWorkbookAdapter implements WorkbookAdapter {
         applyRangeFormatting(range, plan.formatting, plan.rowCount, plan.columnCount);
 
       await context.sync();
+      context.workbook.load("name");
+      worksheet.load("id,name");
+      range.load("address,rowCount,columnCount,values");
+      await context.sync();
+      const afterAddress = parseRangeAddress(localAddress(range.address)).address;
+      if (
+        afterAddress !== plan.address ||
+        range.rowCount !== plan.rowCount ||
+        range.columnCount !== plan.columnCount
+      ) {
+        throw new Error("Excel returned unexpected set_range after-read geometry");
+      }
+      const afterValues = validateAfterValues(range.values, plan.rowCount, plan.columnCount);
       return {
-        sheet: plan.sheet,
+        workbook: context.workbook.name,
+        sheet: worksheet.name,
+        sheetId: worksheet.id,
         address: plan.address,
         rowCount: plan.rowCount,
         columnCount: plan.columnCount,
@@ -486,6 +501,12 @@ export class OfficeWorkbookAdapter implements WorkbookAdapter {
           plan.numberFormats === undefined && plan.formatting?.numberFormat === undefined
             ? 0
             : plan.rowCount * plan.columnCount,
+        after: {
+          address: afterAddress,
+          rowCount: range.rowCount,
+          columnCount: range.columnCount,
+          values: afterValues,
+        },
       };
     });
   }
@@ -658,6 +679,32 @@ function validateMatrixShape(
       throw new ExcelAdapterInputError(`${name}[${row}] must contain exactly ${columns} columns`);
     }
   }
+}
+
+function validateAfterValues(
+  matrix: unknown,
+  rows: number,
+  columns: number,
+): PrimitiveCellValue[][] {
+  if (!Array.isArray(matrix) || matrix.length !== rows) {
+    throw new Error("Excel returned an invalid set_range after-read values matrix");
+  }
+  return matrix.map((row) => {
+    if (!Array.isArray(row) || row.length !== columns) {
+      throw new Error("Excel returned an invalid set_range after-read values matrix");
+    }
+    return row.map((value) => {
+      if (
+        value === null ||
+        typeof value === "string" ||
+        typeof value === "boolean" ||
+        (typeof value === "number" && Number.isFinite(value))
+      ) {
+        return value;
+      }
+      throw new Error("Excel returned a non-scalar set_range after-read value");
+    });
+  });
 }
 
 /**

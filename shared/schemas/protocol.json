@@ -4567,6 +4567,73 @@
         }
       ]
     },
+    "set_range_after": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/range"
+        },
+        "row_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "values": {
+          "$ref": "#/$defs/values"
+        }
+      },
+      "required": [
+        "address",
+        "row_count",
+        "column_count",
+        "values"
+      ],
+      "description": "Live values read from Excel after the write sync completed. Matrix geometry is verified by the adapter."
+    },
+    "set_range_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "success": {
+          "const": true
+        },
+        "workbook": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sheet_id": {
+          "$ref": "#/$defs/office_object_id"
+        },
+        "affected_range": {
+          "$ref": "#/$defs/range"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "after": {
+          "$ref": "#/$defs/set_range_after"
+        }
+      },
+      "required": [
+        "success",
+        "workbook",
+        "sheet",
+        "sheet_id",
+        "affected_range",
+        "summary",
+        "after"
+      ],
+      "description": "Verified set_range response with explicit scope and live Excel-computed values."
+    },
     "preview": {
       "type": "object",
       "additionalProperties": false,

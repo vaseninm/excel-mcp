@@ -1,4 +1,5 @@
 import { type CommandHandler, NormalizedError } from "../bridge/dispatcher";
+import { assertValid, validateSchema } from "../bridge/protocol";
 import { A1AddressError } from "./a1";
 import { isCursorExpired, isCursorInvalid } from "./cursor";
 import {
@@ -286,11 +287,36 @@ export function createSetRangeHandler(
         },
       );
     }
+    const response = {
+      success: true,
+      workbook: result.workbook,
+      sheet: result.sheet,
+      sheet_id: result.sheetId,
+      affected_range: result.address,
+      summary: setRangeSummary(result),
+      after: {
+        address: result.after.address,
+        row_count: result.after.rowCount,
+        column_count: result.after.columnCount,
+        values: result.after.values,
+      },
+    };
+    assertValid("set_range result", validateSchema("set_range_result", response));
     return {
-      result,
+      result: response,
       mutation: { outcome: "applied", recovery: readyRecovery(prepared) },
     };
   };
+}
+
+function setRangeSummary(result: Awaited<ReturnType<WorkbookAdapter["setRange"]>>): string {
+  const changes: string[] = [];
+  if (result.valueCells > 0) changes.push(`${result.valueCells} value cells`);
+  if (result.formulaCells > 0) changes.push(`${result.formulaCells} formula cells`);
+  if (result.numberFormatCells > 0) {
+    changes.push(`${result.numberFormatCells} number-format cells`);
+  }
+  return `Updated ${result.address}: ${changes.join(", ")}`;
 }
 
 export function createRestoreOperationHandler(restorer: SetRangeRestorer): CommandHandler {

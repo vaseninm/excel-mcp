@@ -833,3 +833,30 @@ export interface ToolRestoreOperation {
   operation_id: Identifier;
   restore_token: Token;
 }
+/**
+ * Live values read from Excel after the write sync completed. Matrix geometry is verified by the adapter.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "set_range_after".
+ */
+export interface SetRangeAfter {
+  address: Range;
+  row_count: number;
+  column_count: number;
+  values: Values;
+}
+/**
+ * Verified set_range response with explicit scope and live Excel-computed values.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "set_range_result".
+ */
+export interface SetRangeResult {
+  success: true;
+  workbook: string;
+  sheet: string;
+  sheet_id: OfficeObjectId;
+  affected_range: Range;
+  summary: string;
+  after: SetRangeAfter;
+}

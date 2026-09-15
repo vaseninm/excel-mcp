@@ -23,13 +23,21 @@ export interface SetRangeInput {
 }
 
 export interface SetRangeResult {
+  readonly workbook: string;
   readonly sheet: string;
+  readonly sheetId: string;
   readonly address: string;
   readonly rowCount: number;
   readonly columnCount: number;
   readonly valueCells: number;
   readonly formulaCells: number;
   readonly numberFormatCells: number;
+  readonly after: {
+    readonly address: string;
+    readonly rowCount: number;
+    readonly columnCount: number;
+    readonly values: ValueMatrix;
+  };
 }
 
 export interface WorkbookContextOptions {
