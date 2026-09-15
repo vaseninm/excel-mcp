@@ -155,7 +155,7 @@ export class AddinTransport {
           case "command":
             if (!ready) this.#report("connected");
             ready = true;
-            await this.#handleCommand(event.data);
+            await this.#handleCommand(event.data, connectionId);
             break;
           default:
             // Unknown control events are ignored rather than fatal.
@@ -211,7 +211,7 @@ export class AddinTransport {
     this.#report(this.#phase);
   }
 
-  async #handleCommand(data: string): Promise<void> {
+  async #handleCommand(data: string, connectionId: string): Promise<void> {
     let command: unknown;
     try {
       command = JSON.parse(data);
@@ -255,7 +255,7 @@ export class AddinTransport {
 
     let envelope: Record<string, unknown>;
     try {
-      envelope = await this.#dispatcher.dispatch(command);
+      envelope = await this.#dispatcher.dispatch(command, { connectionId });
     } catch (error) {
       // Same cross-bundle caveat as the resume check: match on the name.
       if (
@@ -336,11 +336,17 @@ function correlationOf(command: unknown): Correlation | null {
   };
 }
 
-function defaultConnectionId(): string {
+export function defaultConnectionId(): string {
   const random = globalThis.crypto;
-  if (random && typeof random.randomUUID === "function") return `addin-${random.randomUUID()}`;
+  if (!random) {
+    throw new Error("Web Crypto is required to create an Add-in connection identity");
+  }
+  if (typeof random.randomUUID === "function") return `addin-${random.randomUUID()}`;
+  if (typeof random.getRandomValues !== "function") {
+    throw new Error("Web Crypto random generation is unavailable");
+  }
   const bytes = new Uint8Array(16);
-  random?.getRandomValues(bytes);
+  random.getRandomValues(bytes);
   return `addin-${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 

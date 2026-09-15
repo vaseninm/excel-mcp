@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	SessionsPath = "/v1/sessions"
-	CommandsPath = "/v1/commands"
-	ClientsPath  = "/v1/clients"
+	SessionsPath   = "/v1/sessions"
+	CommandsPath   = "/v1/commands"
+	ClientsPath    = "/v1/clients"
+	OperationsPath = "/v1/operations"
 
 	clientConnectionIdentifierBytes = 16
 )
@@ -46,6 +47,7 @@ type CommandSubmission struct {
 type ControlBackend interface {
 	ListSessions(context.Context) ([]ControlSession, error)
 	ValidateSession(context.Context, SessionID) (ControlSession, error)
+	OperationStatus(context.Context, OperationID) ([]byte, error)
 	SubmitCommand(context.Context, CommandSubmission) ([]byte, error)
 }
 
@@ -90,6 +92,7 @@ func NewControlHTTPHandler(config ControlHTTPConfig) (*ControlHTTPHandler, error
 	handler.mux.HandleFunc(ClientsPath, handler.registerClient)
 	handler.mux.HandleFunc(SessionsPath, handler.serveSessions)
 	handler.mux.HandleFunc(SessionsPath+"/", handler.serveSession)
+	handler.mux.HandleFunc(OperationsPath+"/", handler.serveOperation)
 	handler.mux.HandleFunc(CommandsPath, handler.acceptCommand)
 	return handler, nil
 }
@@ -181,6 +184,40 @@ func (handler *ControlHTTPHandler) serveSession(response http.ResponseWriter, re
 		return
 	}
 	handler.writeJSON(response, map[string]any{"version": protocol.CurrentVersion, "workbook": session})
+}
+
+func (handler *ControlHTTPHandler) serveOperation(response http.ResponseWriter, request *http.Request) {
+	if !authorizeBearer(response, request, handler.bearerValidator) {
+		return
+	}
+	if request.Method != http.MethodGet {
+		methodNotAllowed(response, http.MethodGet)
+		return
+	}
+	if request.URL.RawQuery != "" {
+		http.Error(response, "operation status does not accept query parameters", http.StatusBadRequest)
+		return
+	}
+	identifier := strings.TrimPrefix(request.URL.Path, OperationsPath+"/")
+	if !wireIdentifier(identifier) || strings.Contains(identifier, "/") {
+		http.Error(response, "invalid operation id", http.StatusBadRequest)
+		return
+	}
+	status, err := handler.backend.OperationStatus(request.Context(), OperationID(identifier))
+	if err != nil {
+		writeControlError(response, err)
+		return
+	}
+	canonical, err := canonicalJSON(status)
+	if err != nil || protocol.ValidateOperationStatus(canonical) != nil {
+		writeControlError(response, ErrTransportUnavailable)
+		return
+	}
+	response.Header().Set("Cache-Control", "no-store")
+	response.Header().Set("Content-Type", "application/json; charset=utf-8")
+	response.Header().Set("X-Content-Type-Options", "nosniff")
+	response.WriteHeader(http.StatusOK)
+	_, _ = response.Write(canonical)
 }
 
 func (handler *ControlHTTPHandler) acceptCommand(response http.ResponseWriter, request *http.Request) {
@@ -317,7 +354,7 @@ func (handler *ControlHTTPHandler) writeJSON(response http.ResponseWriter, value
 func writeControlError(response http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrTransportNotFound):
-		http.Error(response, "workbook session not found", http.StatusNotFound)
+		http.Error(response, "resource not found", http.StatusNotFound)
 	case errors.Is(err, ErrTransportDisconnected):
 		http.Error(response, "workbook session disconnected", http.StatusGone)
 	case errors.Is(err, ErrTransportConflict):

@@ -1,9 +1,12 @@
 package sessions
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -242,6 +245,85 @@ func TestControlBackendCallerCancellationAfterMutationDispatchReturnsUnknown(t *
 	assertControlMutationFailure(t, result.payload, submission, "OPERATION_OUTCOME_UNKNOWN", relay.ExecutionUnknown, relay.MutationUnknown, false)
 }
 
+func TestControlHTTPTerminalMutationReplayRebindsCorrelationWithoutDelivery(t *testing.T) {
+	registry := newControlMutationRegistry(t)
+	backend := ControlBackend{Registry: registry, CommandTimeout: time.Second}
+	first := controlMutationSubmissionForOperation("terminal-replay", "first")
+	type outcome struct {
+		payload []byte
+		err     error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		payload, err := backend.SubmitCommand(context.Background(), first)
+		done <- outcome{payload: payload, err: err}
+	}()
+	delivery, err := registry.Next(context.Background(), "session-a", "connection-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery := operations.UnavailableRecovery(operations.RecoveryReasonSnapshotNotRegistered)
+	firstResult, err := json.Marshal(map[string]any{
+		"version": protocol.CurrentVersion, "id": first.Correlation.RequestID,
+		"session": first.Correlation.SessionID, "nonce": first.Correlation.Nonce,
+		"delivery_id": first.Correlation.DeliveryID, "operation_id": first.Correlation.OperationID,
+		"ok": true, "result": map[string]any{"marker": "cached"},
+		"execution_state": relay.ExecutionSucceeded, "mutation_outcome": relay.MutationApplied,
+		"recovery": recovery, "retry_safe": false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completion := relay.Completion{
+		Execution: relay.ExecutionSucceeded, Outcome: relay.MutationApplied,
+		PayloadDigest: PayloadDigest(firstResult),
+	}
+	if _, err := registry.Complete(delivery.Snapshot.Correlation, completion, firstResult); err != nil {
+		t.Fatal(err)
+	}
+	if result := <-done; result.err != nil || !bytes.Equal(result.payload, firstResult) {
+		t.Fatalf("first SubmitCommand = (%s, %v)", result.payload, result.err)
+	}
+
+	replay := controlMutationSubmissionForOperation("terminal-replay", "replay")
+	var replayCommand map[string]any
+	if err := json.Unmarshal(replay.Payload, &replayCommand); err != nil {
+		t.Fatal(err)
+	}
+	replayCommand["client_connection_id"] = "client-a"
+	replayPayload, err := json.Marshal(replayCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := relay.NewControlHTTPHandler(relay.ControlHTTPConfig{
+		Backend: backend,
+		BearerValidator: relay.BearerValidatorFunc(func(_ context.Context, token string) bool {
+			return token == "secret"
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, relay.CommandsPath, bytes.NewReader(replayPayload))
+	request.Header.Set("Authorization", "Bearer secret")
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("replay status = %d body %q, want 200", response.Code, response.Body.String())
+	}
+	assertCachedReplayResult(t, response.Body.Bytes(), replay, "cached")
+
+	status, err := registry.OperationStatus(first.Correlation.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCachedReplayResult(t, status.Body, first, "cached")
+	if snapshot := registry.Sessions()[0]; snapshot.Queued != 0 || snapshot.Active != 0 {
+		t.Fatalf("terminal replay created delivery: queued=%d active=%d", snapshot.Queued, snapshot.Active)
+	}
+}
+
 func newControlMutationRegistry(t *testing.T) *Registry {
 	t.Helper()
 	store, err := operations.Open(operations.Config{Directory: filepath.Join(t.TempDir(), "operations")})
@@ -260,15 +342,49 @@ func newControlMutationRegistry(t *testing.T) *Registry {
 }
 
 func controlMutationSubmission(suffix string) relay.CommandSubmission {
-	operationID := "operation-" + suffix
+	return controlMutationSubmissionForOperation(suffix, suffix)
+}
+
+func controlMutationSubmissionForOperation(operationSuffix, transportSuffix string) relay.CommandSubmission {
+	operationID := "operation-" + operationSuffix
 	correlation := relay.Correlation{
-		RequestID: relay.RequestID("request-" + suffix), SessionID: "session-a", Nonce: relay.Nonce("nonce-" + suffix),
-		DeliveryID: relay.DeliveryID("delivery-" + suffix), OperationID: relay.OperationID(operationID),
+		RequestID: relay.RequestID("request-" + transportSuffix), SessionID: "session-a", Nonce: relay.Nonce("nonce-" + transportSuffix),
+		DeliveryID: relay.DeliveryID("delivery-" + transportSuffix), OperationID: relay.OperationID(operationID),
 	}
-	arguments := json.RawMessage(`{"session":"session-a","address":"A1","values":[[1]],"operation_id":"` + operationID + `"}`)
+	arguments := json.RawMessage(`{"session":"session-a","sheet":"Sheet1","range":"A1","values":[[1]],"operation_id":"` + operationID + `"}`)
 	return relay.CommandSubmission{
 		Correlation: correlation, Tool: "set_range", Arguments: arguments,
 		Payload: json.RawMessage(`{"version":"1.0.0","id":"` + string(correlation.RequestID) + `","session":"session-a","tool":"set_range","arguments":` + string(arguments) + `,"nonce":"` + string(correlation.Nonce) + `","delivery_id":"` + string(correlation.DeliveryID) + `","operation_id":"` + operationID + `"}`),
+	}
+}
+
+func assertCachedReplayResult(t *testing.T, payload []byte, submission relay.CommandSubmission, marker string) {
+	t.Helper()
+	if err := protocol.ValidateResult(payload); err != nil {
+		t.Fatalf("result schema = %v\n%s", err, payload)
+	}
+	var result struct {
+		ID              relay.RequestID       `json:"id"`
+		Session         relay.SessionID       `json:"session"`
+		Nonce           relay.Nonce           `json:"nonce"`
+		DeliveryID      relay.DeliveryID      `json:"delivery_id"`
+		OperationID     relay.OperationID     `json:"operation_id"`
+		Execution       relay.ExecutionState  `json:"execution_state"`
+		MutationOutcome relay.MutationOutcome `json:"mutation_outcome"`
+		Recovery        operations.Recovery   `json:"recovery"`
+		RetrySafe       bool                  `json:"retry_safe"`
+		Result          struct {
+			Marker string `json:"marker"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.ID != submission.Correlation.RequestID || result.Session != submission.Correlation.SessionID || result.Nonce != submission.Correlation.Nonce || result.DeliveryID != submission.Correlation.DeliveryID || result.OperationID != submission.Correlation.OperationID {
+		t.Fatalf("result correlation = %+v", result)
+	}
+	if result.Execution != relay.ExecutionSucceeded || result.MutationOutcome != relay.MutationApplied || result.Recovery.State != "unavailable" || result.Recovery.Reason != operations.RecoveryReasonSnapshotNotRegistered || result.RetrySafe || result.Result.Marker != marker {
+		t.Fatalf("cached semantic result changed: %+v", result)
 	}
 }
 

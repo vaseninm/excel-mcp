@@ -6,6 +6,13 @@
  */
 export type Identifier = string;
 /**
+ * Opaque stable identifier returned by Office.js. Its host-defined representation is preserved verbatim.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "office_object_id".
+ */
+export type OfficeObjectId = string;
+/**
  * Opaque token. Validating shape does not validate signature, binding, readiness, or expiry.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
@@ -42,6 +49,32 @@ export type Cell = string;
  * via the `definition` "range".
  */
 export type Range = string;
+/**
+ * Inert snapshot cell. Formula text is data and is never evaluated on the snapshot sheet.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "typed_snapshot_cell".
+ */
+export type TypedSnapshotCell =
+  | {
+      kind: "blank";
+    }
+  | {
+      kind: "string";
+      value: string;
+    }
+  | {
+      kind: "number";
+      value: number;
+    }
+  | {
+      kind: "boolean";
+      value: boolean;
+    }
+  | {
+      kind: "formula";
+      formula: string;
+    };
 /**
  * A1 source, optionally sheet-qualified; never an external workbook/file reference. Adapter resolves geometry.
  *
@@ -124,22 +157,24 @@ export type ToolGetRange = {
   cursor?: Token;
 };
 /**
- * Write supplied properties. Matrices must match the target independently; null formula slots preserve value-path selection. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: small writes execute.
+ * Write supplied properties. Matrices must match the target independently; null formula slots select the corresponding value path and therefore require a values matrix. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: small writes execute.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
  * via the `definition` "tool_set_range".
  */
-export type ToolSetRange = ToolSetRange1 & {
-  session?: Identifier;
-  operation_id: Identifier;
-  force?: boolean;
-  sheet: string;
-  range: Range;
-  values?: Values;
-  formulas?: Formulas;
-  number_formats?: NumberFormats;
-  format?: Format;
-};
+export type ToolSetRange = {
+  [k: string]: unknown | undefined;
+} & ToolSetRange1 & {
+    session?: Identifier;
+    operation_id: Identifier;
+    force?: boolean;
+    sheet: string;
+    range: Range;
+    values?: Values;
+    formulas?: Formulas;
+    number_formats?: NumberFormats;
+    format?: Format;
+  };
 export type ToolSetRange1 = {
   [k: string]: unknown | undefined;
 };
@@ -389,6 +424,147 @@ export interface SessionRegistration {
   name: string;
   active_sheet: string;
   resume_credential?: Token;
+}
+/**
+ * Minimal set_range snapshot for scalar formulas, typed constants/blanks and number format. Matrix dimensions are checked semantically.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "set_range_snapshot".
+ */
+export interface SetRangeSnapshot {
+  version: 1;
+  sheet_id: OfficeObjectId;
+  address: Range;
+  row_count: number;
+  column_count: number;
+  /**
+   * @minItems 1
+   */
+  cells: [[TypedSnapshotCell, ...TypedSnapshotCell[]], ...[TypedSnapshotCell, ...TypedSnapshotCell[]][]];
+  /**
+   * @minItems 1
+   */
+  number_formats: [[string, ...string[]], ...[string, ...string[]][]];
+  footprint: {
+    contents: true;
+    number_format: boolean;
+  };
+}
+/**
+ * Authenticated transient Add-in registration. The host hashes snapshot but persists only its signed token and opaque reference.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "recovery_snapshot_registration".
+ */
+export interface RecoverySnapshotRegistration {
+  version: Version;
+  id: Identifier;
+  session: Identifier;
+  nonce: Identifier;
+  delivery_id: Identifier;
+  operation_id: Identifier;
+  connection_id: Identifier;
+  snapshot_id: Identifier;
+  snapshot: SetRangeSnapshot;
+}
+/**
+ * Durable ACK that the host bound the verified snapshot digest to the source operation before mutation.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "recovery_snapshot_registration_result".
+ */
+export interface RecoverySnapshotRegistrationResult {
+  version: Version;
+  snapshot_id: Identifier;
+  snapshot_digest: string;
+  restore_token: Token;
+}
+/**
+ * Authenticated transient Add-in registration. The host hashes the verified post-mutation baseline but persists only its digest.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "recovery_baseline_registration".
+ */
+export interface RecoveryBaselineRegistration {
+  version: Version;
+  id: Identifier;
+  session: Identifier;
+  nonce: Identifier;
+  delivery_id: Identifier;
+  operation_id: Identifier;
+  connection_id: Identifier;
+  snapshot_id: Identifier;
+  baseline: SetRangeSnapshot;
+}
+/**
+ * Durable ACK that the host independently hashed and registered the actual post-mutation baseline.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "recovery_baseline_registration_result".
+ */
+export interface RecoveryBaselineRegistrationResult {
+  version: Version;
+  snapshot_id: Identifier;
+  baseline_digest: string;
+  state: "ready";
+}
+/**
+ * Current restore_operation asks the host to verify its token and durable source readiness before touching Excel.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "recovery_restore_authorization".
+ */
+export interface RecoveryRestoreAuthorization {
+  version: Version;
+  id: Identifier;
+  session: Identifier;
+  nonce: Identifier;
+  delivery_id: Identifier;
+  operation_id: Identifier;
+  connection_id: Identifier;
+  restore_token: Token;
+}
+/**
+ * Host-verified source binding. It is valid only for the current correlated restore delivery.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "recovery_restore_authorization_result".
+ */
+export interface RecoveryRestoreAuthorizationResult {
+  version: Version;
+  source_operation_id: Identifier;
+  snapshot_id: Identifier;
+  snapshot_digest: string;
+}
+/**
+ * The same authorized Add-in delivery reports that local restore and verification completed successfully.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "recovery_restored_registration".
+ */
+export interface RecoveryRestoredRegistration {
+  version: Version;
+  id: Identifier;
+  session: Identifier;
+  nonce: Identifier;
+  delivery_id: Identifier;
+  operation_id: Identifier;
+  connection_id: Identifier;
+  source_operation_id: Identifier;
+  snapshot_id: Identifier;
+  restore_token: Token;
+}
+/**
+ * Durable ACK that source and current restore operation records were atomically staged as restored.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "recovery_restored_registration_result".
+ */
+export interface RecoveryRestoredRegistrationResult {
+  version: Version;
+  source_operation_id: Identifier;
+  snapshot_id: Identifier;
+  state: "restored";
 }
 /**
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema

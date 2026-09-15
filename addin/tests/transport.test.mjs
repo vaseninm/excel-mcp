@@ -7,7 +7,7 @@ const { ServerSentEventParser } = await loadBridgeModule("src/bridge/sse.ts");
 const { RelayClient, ResumeRejectedError, RelayError } = await loadBridgeModule(
   "src/bridge/relay-client.ts",
 );
-const { AddinTransport } = await loadBridgeModule("src/bridge/transport.ts");
+const { AddinTransport, defaultConnectionId } = await loadBridgeModule("src/bridge/transport.ts");
 
 const secret = `pair-v1.${"A".repeat(43)}`;
 const credential = {
@@ -89,8 +89,72 @@ function newClient(origin) {
   });
 }
 
+test("connection identity generation fails closed without Web Crypto", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: undefined });
+  try {
+    assert.throws(() => defaultConnectionId(), /Web Crypto is required/);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "crypto", descriptor);
+    else delete globalThis.crypto;
+  }
+});
+
 test("the client rejects a non-HTTPS relay origin", () => {
   assert.throws(() => new RelayClient({ origin: "http://localhost:3000", credential }), /HTTPS/);
+});
+
+test("range pagination limits and opaque cursor state round trip through authenticated relay calls", async (t) => {
+  let stored;
+  const { origin, seen } = await startRelayStub(t, {
+    "/v1/range-cursors": (request, response, body) => {
+      if (request.method === "GET") {
+        response
+          .writeHead(200, { "Content-Type": "application/json" })
+          .end(JSON.stringify({ version: "1.0.0", max_cells: 25, max_bytes: 4096 }));
+        return;
+      }
+      stored = JSON.parse(body).state;
+      response
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ version: "1.0.0", cursor: "cursor-v1.opaque" }));
+    },
+    "/v1/range-cursors/cursor-v1.opaque": (request, response) => {
+      if (request.method === "DELETE") {
+        response.writeHead(204).end();
+        return;
+      }
+      response
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ version: "1.0.0", state: stored }));
+    },
+  });
+  const client = newClient(origin);
+  const state = {
+    session: "session-a",
+    sheet: "Data",
+    sheetId: "sheet-a",
+    originalRange: "A1:B2",
+    include: ["values"],
+    representation: "json",
+    remaining: ["A2:B2"],
+  };
+
+  assert.deepEqual(await client.limits(), { maxCells: 25, maxBytes: 4096 });
+  const cursor = await client.save(state);
+  assert.equal(cursor, "cursor-v1.opaque");
+  assert.deepEqual(await client.load(cursor), state);
+  await client.remove(cursor);
+  assert.ok(seen.every((entry) => entry.authorization === `Bearer ${secret}`));
+  assert.deepEqual(
+    seen.map((entry) => entry.path),
+    [
+      "/v1/range-cursors",
+      "/v1/range-cursors",
+      "/v1/range-cursors/cursor-v1.opaque",
+      "/v1/range-cursors/cursor-v1.opaque",
+    ],
+  );
 });
 
 test("registration sends the bearer header and returns the issued identity", async (t) => {
@@ -233,6 +297,202 @@ test("results are posted as validated envelopes and failures surface", async (t)
   assert.equal(seen.length, 2);
 });
 
+test("recovery snapshot registration is authenticated, validated and correlation-complete", async (t) => {
+  const { origin, seen } = await startRelayStub(t, {
+    "/v1/recovery/snapshots": (_request, response, body) => {
+      const request = JSON.parse(body);
+      response.writeHead(200, { "Content-Type": "application/json" }).end(
+        JSON.stringify({
+          version: "1.0.0",
+          snapshot_id: request.snapshot_id,
+          snapshot_digest: "a".repeat(64),
+          restore_token: "restore-v1.payload.signature",
+        }),
+      );
+    },
+  });
+  const snapshot = {
+    version: 1,
+    sheet_id: "sheet-1",
+    address: "B10",
+    row_count: 1,
+    column_count: 1,
+    cells: [[{ kind: "formula", formula: "=A1" }]],
+    number_formats: [["General"]],
+    footprint: { contents: true, number_format: false },
+  };
+  const result = await newClient(origin).registerRecoverySnapshot({
+    id: "request-1",
+    session: "session-a",
+    nonce: "nonce-1",
+    deliveryId: "delivery-1",
+    operationId: "op-1",
+    connectionId: "addin-1",
+    snapshotId: "snapshot-1",
+    snapshot,
+  });
+  assert.equal(seen[0].authorization, `Bearer ${secret}`);
+  assert.deepEqual(seen[0].body, {
+    version: "1.0.0",
+    id: "request-1",
+    session: "session-a",
+    nonce: "nonce-1",
+    delivery_id: "delivery-1",
+    operation_id: "op-1",
+    connection_id: "addin-1",
+    snapshot_id: "snapshot-1",
+    snapshot,
+  });
+  assert.equal(result.snapshot_digest, "a".repeat(64));
+});
+
+test("recovery registration rejects a mismatched snapshot response", async (t) => {
+  const { origin } = await startRelayStub(t, {
+    "/v1/recovery/snapshots": (_request, response) => {
+      response.writeHead(200, { "Content-Type": "application/json" }).end(
+        JSON.stringify({
+          version: "1.0.0",
+          snapshot_id: "snapshot-other",
+          snapshot_digest: "a".repeat(64),
+          restore_token: "restore-v1.payload.signature",
+        }),
+      );
+    },
+  });
+  await assert.rejects(
+    () =>
+      newClient(origin).registerRecoverySnapshot({
+        id: "request-1",
+        session: "session-a",
+        nonce: "nonce-1",
+        deliveryId: "delivery-1",
+        operationId: "op-1",
+        connectionId: "addin-1",
+        snapshotId: "snapshot-1",
+        snapshot: {
+          version: 1,
+          sheet_id: "sheet-1",
+          address: "A1",
+          row_count: 1,
+          column_count: 1,
+          cells: [[{ kind: "blank" }]],
+          number_formats: [["General"]],
+          footprint: { contents: true, number_format: false },
+        },
+      }),
+    /different snapshot/,
+  );
+});
+
+test("recovery baseline registration is authenticated and correlation-complete", async (t) => {
+  const { origin, seen } = await startRelayStub(t, {
+    "/v1/recovery/baselines": (_request, response, body) => {
+      const request = JSON.parse(body);
+      response.writeHead(200, { "Content-Type": "application/json" }).end(
+        JSON.stringify({
+          version: "1.0.0",
+          snapshot_id: request.snapshot_id,
+          baseline_digest: "b".repeat(64),
+          state: "ready",
+        }),
+      );
+    },
+  });
+  const baseline = {
+    version: 1,
+    sheet_id: "sheet-1",
+    address: "B10",
+    row_count: 1,
+    column_count: 1,
+    cells: [[{ kind: "number", value: 42 }]],
+    number_formats: [["General"]],
+    footprint: { contents: true, number_format: false },
+  };
+  const result = await newClient(origin).registerRecoveryBaseline({
+    id: "request-1",
+    session: "session-a",
+    nonce: "nonce-1",
+    deliveryId: "delivery-1",
+    operationId: "op-1",
+    connectionId: "addin-1",
+    snapshotId: "snapshot-1",
+    baseline,
+  });
+  assert.equal(seen[0].authorization, `Bearer ${secret}`);
+  assert.deepEqual(seen[0].body, {
+    version: "1.0.0",
+    id: "request-1",
+    session: "session-a",
+    nonce: "nonce-1",
+    delivery_id: "delivery-1",
+    operation_id: "op-1",
+    connection_id: "addin-1",
+    snapshot_id: "snapshot-1",
+    baseline,
+  });
+  assert.equal(result.baseline_digest, "b".repeat(64));
+  assert.equal(result.state, "ready");
+});
+
+test("restore authorization and restored commit preserve the exact delivery binding", async (t) => {
+  const { origin, seen } = await startRelayStub(t, {
+    "/v1/recovery/restore-authorizations": (_request, response) => {
+      response.writeHead(200, { "Content-Type": "application/json" }).end(
+        JSON.stringify({
+          version: "1.0.0",
+          source_operation_id: "operation-source",
+          snapshot_id: "snapshot-1",
+          snapshot_digest: "a".repeat(64),
+        }),
+      );
+    },
+    "/v1/recovery/restored": (_request, response, body) => {
+      const request = JSON.parse(body);
+      response.writeHead(200, { "Content-Type": "application/json" }).end(
+        JSON.stringify({
+          version: "1.0.0",
+          source_operation_id: request.source_operation_id,
+          snapshot_id: request.snapshot_id,
+          state: "restored",
+        }),
+      );
+    },
+  });
+  const request = {
+    id: "request-restore",
+    session: "session-a",
+    nonce: "nonce-restore",
+    deliveryId: "delivery-restore",
+    operationId: "operation-restore",
+    connectionId: "addin-1",
+    restoreToken: "restore-v1.payload.signature",
+  };
+  const authorization = await newClient(origin).authorizeRecoveryRestore(request);
+  assert.equal(authorization.source_operation_id, "operation-source");
+  const result = await newClient(origin).markRecoveryRestored({
+    ...request,
+    sourceOperationId: authorization.source_operation_id,
+    snapshotId: authorization.snapshot_id,
+  });
+  assert.equal(result.state, "restored");
+  assert.equal(seen[0].authorization, `Bearer ${secret}`);
+  assert.deepEqual(seen[0].body, {
+    version: "1.0.0",
+    id: "request-restore",
+    session: "session-a",
+    nonce: "nonce-restore",
+    delivery_id: "delivery-restore",
+    operation_id: "operation-restore",
+    connection_id: "addin-1",
+    restore_token: "restore-v1.payload.signature",
+  });
+  assert.deepEqual(seen[1].body, {
+    ...seen[0].body,
+    source_operation_id: "operation-source",
+    snapshot_id: "snapshot-1",
+  });
+});
+
 test("the event stream carries the session, connection and bearer", async (t) => {
   const { origin, seen } = await startRelayStub(t, {
     "/v1/events": (_request, response) => {
@@ -346,6 +606,24 @@ function readCommand(id, deliveryId) {
   };
 }
 
+function setRangeCommand(id, deliveryId, operationId) {
+  return {
+    version: "1.0.0",
+    id,
+    session: "session-1",
+    tool: "set_range",
+    arguments: {
+      operation_id: operationId,
+      sheet: "Revenue",
+      range: "B10",
+      values: [[42]],
+    },
+    nonce: `nonce-${id}`,
+    delivery_id: deliveryId,
+    operation_id: operationId,
+  };
+}
+
 function startTransport(t, relay, dispatcher, overrides = {}) {
   const statuses = [];
   let connections = 0;
@@ -391,8 +669,8 @@ test("the transport registers, answers a command and acknowledges it", async (t)
   const relay = fakeRelay();
   const dispatched = [];
   const dispatcher = {
-    dispatch: async (command) => {
-      dispatched.push(command.id);
+    dispatch: async (command, transportContext) => {
+      dispatched.push([command.id, transportContext.connectionId]);
       return {
         version: "1.0.0",
         id: command.id,
@@ -416,7 +694,7 @@ test("the transport registers, answers a command and acknowledges it", async (t)
   relay.openStream.emit("command", readCommand("request-1", "delivery-1"));
   await settle();
 
-  assert.deepEqual(dispatched, ["request-1"]);
+  assert.deepEqual(dispatched, [["request-1", "addin-1"]]);
   assert.equal(relay.posted.length, 1);
   assert.equal(relay.posted[0].id, "request-1");
   assert.equal(relay.acknowledgements.length, 1);
@@ -424,7 +702,7 @@ test("the transport registers, answers a command and acknowledges it", async (t)
   assert.equal(transport.retainedCount, 0, "a durably posted result is released");
 });
 
-test("a reconnect resumes the same session and re-posts an undelivered result", async (t) => {
+test("a lost mutation result is re-posted after reconnect without a second mutation", async (t) => {
   const relay = fakeRelay();
   let executions = 0;
   const dispatcher = {
@@ -447,7 +725,10 @@ test("a reconnect resumes the same session and re-posts an undelivered result", 
   // The relay is unreachable exactly while the result is posted.
   relay.failResults = 1;
   relay.openStream.emit("ready", {});
-  relay.openStream.emit("command", readCommand("request-1", "delivery-1"));
+  relay.openStream.emit(
+    "command",
+    setRangeCommand("request-1", "delivery-1", "operation-result-loss"),
+  );
   await settle();
   assert.equal(executions, 1);
   assert.equal(relay.posted.length, 0);

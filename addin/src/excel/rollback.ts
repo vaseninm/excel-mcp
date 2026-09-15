@@ -1,0 +1,696 @@
+import type { CommandContext } from "../bridge/dispatcher";
+import { assertValid, validateSchema } from "../bridge/protocol";
+import type {
+  RecoveryRestoreAuthorizationResult,
+  SetRangeSnapshot,
+  TypedSnapshotCell,
+} from "../bridge/protocol.generated";
+import {
+  type RecoveryBaselineRequest,
+  type RecoveryRestoredRequest,
+  type RecoveryRestoreRequest,
+  type RecoverySnapshotRequest,
+  type RelayClient,
+  RelayError,
+} from "../bridge/relay-client";
+import { parseRangeAddress } from "./a1";
+import { ExcelAdapterCapabilityError, ExcelAdapterInputError } from "./office-workbook-adapter";
+import type { PrimitiveCellValue, SetRangeInput } from "./types";
+
+const recoverySheetName = "_xlmcp_recovery_v1";
+const recoveryMarker = "excel-live-mcp:recovery:v1";
+const chunkLength = 24_000;
+
+type ExcelBatchRunner = <T>(batch: (context: Excel.RequestContext) => Promise<T>) => Promise<T>;
+type SnapshotPart = "snapshot" | "baseline";
+
+export class RestoreConflictError extends Error {
+  readonly code = "RESTORE_CONFLICT";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "RestoreConflictError";
+  }
+}
+
+export interface RestoreResult {
+  readonly snapshotId: string;
+  readonly sheetId: string;
+  readonly address: string;
+  readonly restored: true;
+  readonly cleanupPending?: true;
+}
+
+export interface PreparedSetRangeRecovery {
+  readonly snapshotId: string;
+  readonly snapshotDigest: string;
+  readonly restoreToken: string;
+  readonly snapshot: SetRangeSnapshot;
+  readonly correlation: Omit<RecoveryBaselineRequest, "snapshotId" | "baseline">;
+}
+
+export interface SetRangeRecovery {
+  prepare(context: CommandContext, input: SetRangeInput): Promise<PreparedSetRangeRecovery>;
+  captureBaseline(prepared: PreparedSetRangeRecovery): Promise<void>;
+}
+
+export interface SetRangeRestorer {
+  restore(request: RecoveryRestoreRequest): Promise<RestoreResult>;
+}
+
+class RestoreHostError extends Error {
+  readonly code: "RESTORE_NOT_READY" | "RESTORE_KEY_UNAVAILABLE";
+
+  constructor(code: "RESTORE_NOT_READY" | "RESTORE_KEY_UNAVAILABLE", message: string) {
+    super(message);
+    this.name = "RestoreHostError";
+    this.code = code;
+  }
+}
+
+/** Coordinates workbook persistence with the host's durable pre-write ACK. */
+export class SetRangeRecoveryCoordinator implements SetRangeRecovery {
+  readonly #store: OfficeRecoveryStore;
+  readonly #client: Pick<RelayClient, "registerRecoverySnapshot" | "registerRecoveryBaseline">;
+  readonly #newSnapshotId: () => string;
+
+  constructor(options: {
+    readonly store: OfficeRecoveryStore;
+    readonly client: Pick<RelayClient, "registerRecoverySnapshot" | "registerRecoveryBaseline">;
+    readonly newSnapshotId?: () => string;
+  }) {
+    this.#store = options.store;
+    this.#client = options.client;
+    this.#newSnapshotId = options.newSnapshotId ?? defaultSnapshotId;
+  }
+
+  async prepare(context: CommandContext, input: SetRangeInput): Promise<PreparedSetRangeRecovery> {
+    if (!context.operationId || !context.connectionId) {
+      throw new ExcelAdapterInputError(
+        "Snapshot registration requires operation and transport connection ids",
+      );
+    }
+    const snapshotId = this.#newSnapshotId();
+    requireSnapshotId(snapshotId);
+    const snapshot = await this.#store.captureAndStore(snapshotId, input);
+    const request: RecoverySnapshotRequest = {
+      id: context.requestId,
+      session: context.session,
+      nonce: context.nonce,
+      deliveryId: context.deliveryId,
+      operationId: context.operationId,
+      connectionId: context.connectionId,
+      snapshotId,
+      snapshot,
+    };
+    const registration = await this.#client.registerRecoverySnapshot(request);
+    const localDigest = await digestSnapshot(snapshot);
+    if (registration.snapshot_digest !== localDigest) {
+      throw new Error("The relay registered a different snapshot digest");
+    }
+    return {
+      snapshotId,
+      snapshotDigest: registration.snapshot_digest,
+      restoreToken: registration.restore_token,
+      snapshot,
+      correlation: {
+        id: context.requestId,
+        session: context.session,
+        nonce: context.nonce,
+        deliveryId: context.deliveryId,
+        operationId: context.operationId,
+        connectionId: context.connectionId,
+      },
+    };
+  }
+
+  async captureBaseline(prepared: PreparedSetRangeRecovery): Promise<void> {
+    const baseline = await this.#store.captureBaseline(prepared.snapshotId, prepared.snapshot);
+    const registration = await this.#client.registerRecoveryBaseline({
+      ...prepared.correlation,
+      snapshotId: prepared.snapshotId,
+      baseline,
+    });
+    const localDigest = await digestSnapshot(baseline);
+    if (registration.baseline_digest !== localDigest) {
+      throw new Error("The relay registered a different baseline digest");
+    }
+  }
+}
+
+/** Executes restore only from a host-verified, durably ready token binding. */
+export class HostVerifiedSetRangeRestorer implements SetRangeRestorer {
+  readonly #store: OfficeRecoveryStore;
+  readonly #client: Pick<RelayClient, "authorizeRecoveryRestore" | "markRecoveryRestored">;
+
+  constructor(options: {
+    readonly store: OfficeRecoveryStore;
+    readonly client: Pick<RelayClient, "authorizeRecoveryRestore" | "markRecoveryRestored">;
+  }) {
+    this.#store = options.store;
+    this.#client = options.client;
+  }
+
+  async restore(request: RecoveryRestoreRequest): Promise<RestoreResult> {
+    let authorization: RecoveryRestoreAuthorizationResult;
+    try {
+      authorization = await this.#client.authorizeRecoveryRestore(request);
+    } catch (error) {
+      if (error instanceof RelayError && error.status === 503) {
+        throw new RestoreHostError(
+          "RESTORE_KEY_UNAVAILABLE",
+          "The host cannot verify the restore signing key",
+        );
+      }
+      if (error instanceof RelayError && error.status === 409) {
+        throw new RestoreHostError(
+          "RESTORE_NOT_READY",
+          "The restore token is invalid or its source operation is not ready",
+        );
+      }
+      throw error;
+    }
+    const restored = await this.#store.restore(
+      authorization.snapshot_id,
+      authorization.snapshot_digest,
+    );
+    const restoredRequest: RecoveryRestoredRequest = {
+      ...request,
+      sourceOperationId: authorization.source_operation_id,
+      snapshotId: authorization.snapshot_id,
+    };
+    await this.#client.markRecoveryRestored(restoredRequest);
+    try {
+      await this.#store.deleteSnapshot(authorization.snapshot_id);
+      return restored;
+    } catch {
+      // Recovery is already applied and durably recorded. Retaining inert
+      // chunks is safer than misreporting the workbook mutation as failed.
+      return { ...restored, cleanupPending: true };
+    }
+  }
+}
+
+/**
+ * Workbook-local recovery store. Snapshot payloads never leave this boundary
+ * except transiently for host hashing/signing during pre-mutation registration.
+ */
+export class OfficeRecoveryStore {
+  readonly #run: ExcelBatchRunner;
+  readonly #supportsApi: () => boolean;
+
+  constructor(options?: { readonly run?: ExcelBatchRunner; readonly supportsApi?: () => boolean }) {
+    this.#run = options?.run ?? ((batch) => Excel.run(batch));
+    this.#supportsApi = options?.supportsApi ?? supportsRollbackApi;
+  }
+
+  async captureAndStore(snapshotId: string, input: SetRangeInput): Promise<SetRangeSnapshot> {
+    requireSnapshotId(snapshotId);
+    const target = parseRangeAddress(input.range);
+    const snapshot = await this.#capture(
+      input.sheet,
+      target.address,
+      input.numberFormats !== undefined,
+    );
+    await this.#writePart(snapshotId, "snapshot", snapshot);
+    const roundTripped = await this.#readPart(snapshotId, "snapshot");
+    if (!snapshotsEqual(snapshot, roundTripped)) {
+      throw new Error("Snapshot storage round trip changed the payload");
+    }
+    return snapshot;
+  }
+
+  async captureBaseline(snapshotId: string, original: SetRangeSnapshot): Promise<SetRangeSnapshot> {
+    const baseline = await this.#captureTarget(original);
+    await this.#writePart(snapshotId, "baseline", baseline);
+    const roundTripped = await this.#readPart(snapshotId, "baseline");
+    if (!snapshotsEqual(baseline, roundTripped)) {
+      throw new Error("Baseline storage round trip changed the payload");
+    }
+    return baseline;
+  }
+
+  /** Restores only after the host has verified the token and supplied its digest. */
+  async restore(snapshotId: string, expectedSnapshotDigest: string): Promise<RestoreResult> {
+    requireSnapshotId(snapshotId);
+    if (!/^[a-f0-9]{64}$/.test(expectedSnapshotDigest)) {
+      throw new ExcelAdapterInputError("expected snapshot digest is invalid");
+    }
+    const original = await this.#readPart(snapshotId, "snapshot");
+    if ((await digestSnapshot(original)) !== expectedSnapshotDigest) {
+      throw new RestoreConflictError("The stored snapshot no longer matches its signed digest");
+    }
+    const baseline = await this.#readPart(snapshotId, "baseline");
+    const current = await this.#captureTarget(original);
+    if (sameSnapshotFootprint(current, original)) {
+      return restoreResult(snapshotId, original);
+    }
+    if (!sameSnapshotFootprint(current, baseline)) {
+      throw new RestoreConflictError("The affected workbook state changed after the operation");
+    }
+
+    await this.#apply(original);
+    const restored = await this.#captureTarget(original);
+    if (!sameSnapshotFootprint(restored, original)) {
+      throw new Error("Excel did not round trip the restored state exactly");
+    }
+    return restoreResult(snapshotId, original);
+  }
+
+  async #captureTarget(reference: SetRangeSnapshot): Promise<SetRangeSnapshot> {
+    const captured = await this.#capture(
+      reference.sheet_id,
+      reference.address,
+      reference.footprint.number_format,
+    );
+    if (
+      captured.sheet_id !== reference.sheet_id ||
+      captured.address !== reference.address ||
+      captured.row_count !== reference.row_count ||
+      captured.column_count !== reference.column_count
+    ) {
+      throw new RestoreConflictError("The snapshot target geometry is no longer continuous");
+    }
+    return captured;
+  }
+
+  async #capture(
+    sheetNameOrId: string,
+    address: string,
+    numberFormatFootprint: boolean,
+  ): Promise<SetRangeSnapshot> {
+    if (!this.#supportsApi()) {
+      throw new ExcelAdapterCapabilityError("Safe set_range rollback requires ExcelApi 1.13");
+    }
+    return this.#run(async (context) => {
+      const worksheet = context.workbook.worksheets.getItem(sheetNameOrId);
+      const range = worksheet.getRange(address);
+      if (
+        typeof range.getSpecialCellsOrNullObject !== "function" ||
+        typeof range.getMergedAreasOrNullObject !== "function"
+      ) {
+        throw new ExcelAdapterCapabilityError(
+          "Safe set_range rollback requires formula and merged-area inspection",
+        );
+      }
+      const formulaAreas = range.getSpecialCellsOrNullObject("Formulas");
+      const mergedAreas = range.getMergedAreasOrNullObject();
+      worksheet.load("id");
+      range.load(
+        "address,rowIndex,columnIndex,rowCount,columnCount,values,formulas,valueTypes,numberFormat,hasSpill,savedAsArray",
+      );
+      formulaAreas.load("isNullObject");
+      mergedAreas.load("isNullObject");
+      await context.sync();
+
+      if (range.hasSpill !== false || range.savedAsArray !== false) {
+        throw new ExcelAdapterCapabilityError(
+          "Spill and legacy array formulas are outside the minimal rollback boundary",
+        );
+      }
+      if (!mergedAreas.isNullObject) {
+        throw new ExcelAdapterCapabilityError(
+          "Merged ranges are outside the minimal rollback boundary",
+        );
+      }
+
+      let formulaRanges: readonly Excel.Range[] = [];
+      if (!formulaAreas.isNullObject) {
+        formulaAreas.areas.load(
+          "items/rowIndex,items/columnIndex,items/rowCount,items/columnCount",
+        );
+        await context.sync();
+        formulaRanges = formulaAreas.areas.items;
+      }
+      return snapshotFromLoadedRange(worksheet.id, range, formulaRanges, numberFormatFootprint);
+    });
+  }
+
+  async #apply(snapshot: SetRangeSnapshot): Promise<void> {
+    await this.#run(async (context) => {
+      const worksheet = context.workbook.worksheets.getItem(snapshot.sheet_id);
+      const range = worksheet.getRange(snapshot.address);
+      range.clear("Contents");
+      for (let row = 0; row < snapshot.row_count; row += 1) {
+        for (let column = 0; column < snapshot.column_count; column += 1) {
+          const value = snapshot.cells[row]?.[column];
+          if (!value || value.kind === "blank") continue;
+          const cell = range.getCell(row, column);
+          if (value.kind === "formula") cell.formulas = [[value.formula]];
+          else cell.values = [[escapeFormulaLikeLiteral(value.value)]];
+        }
+      }
+      if (snapshot.footprint.number_format)
+        range.numberFormat = cloneStringMatrix(snapshot.number_formats);
+      await context.sync();
+    });
+  }
+
+  async #writePart(
+    snapshotId: string,
+    part: SnapshotPart,
+    snapshot: SetRangeSnapshot,
+  ): Promise<void> {
+    const chunks = encodeSnapshotChunks(snapshot);
+    await this.#run(async (context) => {
+      const sheet = await recoverySheet(context);
+      const used = sheet.getUsedRangeOrNullObject(true);
+      used.load("isNullObject,rowCount");
+      await context.sync();
+      const startRow = used.isNullObject ? 1 : Math.max(1, used.rowCount);
+      const rows = chunks.map((chunk, index) => [snapshotId, part, index, chunks.length, chunk]);
+      sheet.getRangeByIndexes(startRow, 0, rows.length, 5).values = rows;
+      await context.sync();
+    });
+  }
+
+  async #readPart(snapshotId: string, part: SnapshotPart): Promise<SetRangeSnapshot> {
+    return this.#run(async (context) => {
+      const sheet = context.workbook.worksheets.getItemOrNullObject(recoverySheetName);
+      sheet.load("isNullObject");
+      await context.sync();
+      if (sheet.isNullObject) throw new RestoreConflictError("Recovery worksheet is missing");
+      const used = sheet.getUsedRangeOrNullObject(true);
+      used.load("isNullObject,values");
+      await context.sync();
+      if (used.isNullObject) throw new RestoreConflictError("Recovery snapshot is missing");
+      const rows = used.values
+        .slice(1)
+        .filter((row) => row[0] === snapshotId && row[1] === part)
+        .map((row) => ({ index: row[2], total: row[3], chunk: row[4] }));
+      if (rows.length === 0) throw new RestoreConflictError(`Recovery ${part} is missing`);
+      const total = rows[0]?.total;
+      if (!Number.isInteger(total) || total !== rows.length) {
+        throw new RestoreConflictError(`Recovery ${part} chunks are incomplete`);
+      }
+      rows.sort((left, right) => Number(left.index) - Number(right.index));
+      for (let index = 0; index < rows.length; index += 1) {
+        if (
+          rows[index]?.index !== index ||
+          rows[index]?.total !== total ||
+          typeof rows[index]?.chunk !== "string"
+        ) {
+          throw new RestoreConflictError(`Recovery ${part} chunks are invalid`);
+        }
+      }
+      let decoded: unknown;
+      try {
+        decoded = decodeSnapshotChunks(rows.map((row) => row.chunk as string));
+      } catch {
+        throw new RestoreConflictError(`Recovery ${part} payload is invalid`);
+      }
+      assertValid(`stored recovery ${part}`, validateSchema("set_range_snapshot", decoded));
+      return decoded as SetRangeSnapshot;
+    });
+  }
+
+  async deleteSnapshot(snapshotId: string): Promise<void> {
+    await this.#run(async (context) => {
+      const sheet = context.workbook.worksheets.getItemOrNullObject(recoverySheetName);
+      sheet.load("isNullObject");
+      await context.sync();
+      if (sheet.isNullObject) return;
+      const used = sheet.getUsedRangeOrNullObject(true);
+      used.load("isNullObject,values");
+      await context.sync();
+      if (used.isNullObject) return;
+      for (let row = 1; row < used.values.length; row += 1) {
+        if (used.values[row]?.[0] === snapshotId) {
+          sheet.getRangeByIndexes(row, 0, 1, 5).clear("Contents");
+        }
+      }
+      await context.sync();
+    });
+  }
+}
+
+function restoreResult(snapshotId: string, snapshot: SetRangeSnapshot): RestoreResult {
+  return {
+    snapshotId,
+    sheetId: snapshot.sheet_id,
+    address: snapshot.address,
+    restored: true,
+  };
+}
+
+async function recoverySheet(context: Excel.RequestContext): Promise<Excel.Worksheet> {
+  const worksheets = context.workbook.worksheets;
+  let sheet = worksheets.getItemOrNullObject(recoverySheetName);
+  sheet.load("isNullObject,visibility");
+  await context.sync();
+  if (sheet.isNullObject) {
+    sheet = worksheets.add(recoverySheetName);
+    sheet.getRange("A1").values = [[recoveryMarker]];
+  } else {
+    const marker = sheet.getRange("A1");
+    marker.load("values");
+    await context.sync();
+    if (marker.values[0]?.[0] !== recoveryMarker) {
+      throw new RestoreConflictError("The recovery worksheet name is already in use");
+    }
+  }
+  sheet.visibility = "VeryHidden" as Excel.SheetVisibility;
+  await context.sync();
+  return sheet;
+}
+
+export function snapshotFromLoadedRange(
+  sheetId: string,
+  range: Excel.Range,
+  formulaRanges: readonly Excel.Range[],
+  numberFormatFootprint: boolean,
+): SetRangeSnapshot {
+  const snapshot = {
+    version: 1,
+    sheet_id: sheetId,
+    address: localAddress(range.address),
+    row_count: range.rowCount,
+    column_count: range.columnCount,
+    cells: typedCells(range, formulaRanges),
+    number_formats: stringMatrix(
+      "numberFormat",
+      range.numberFormat,
+      range.rowCount,
+      range.columnCount,
+    ),
+    footprint: { contents: true, number_format: numberFormatFootprint },
+  } as SetRangeSnapshot;
+  assertValid("set_range snapshot", validateSchema("set_range_snapshot", snapshot));
+  return snapshot;
+}
+
+function typedCells(
+  range: Excel.Range,
+  formulaRanges: readonly Excel.Range[],
+): SetRangeSnapshot["cells"] {
+  const mask = formulaMask(range, formulaRanges);
+  const rows: TypedSnapshotCell[][] = [];
+  for (let row = 0; row < range.rowCount; row += 1) {
+    const cells: TypedSnapshotCell[] = [];
+    for (let column = 0; column < range.columnCount; column += 1) {
+      if (mask[row]?.[column]) {
+        const formula = range.formulas[row]?.[column];
+        if (typeof formula !== "string" || !formula.startsWith("=")) {
+          throw new ExcelAdapterCapabilityError("Excel did not return an exact A1 formula string");
+        }
+        cells.push({ kind: "formula", formula });
+        continue;
+      }
+      const value = range.values[row]?.[column];
+      switch (String(range.valueTypes[row]?.[column]).toLowerCase()) {
+        case "empty":
+          cells.push({ kind: "blank" });
+          break;
+        case "string":
+          if (typeof value !== "string") throw unsupportedValueType(row, column);
+          cells.push({ kind: "string", value });
+          break;
+        case "integer":
+        case "double":
+          if (typeof value !== "number" || !Number.isFinite(value)) {
+            throw unsupportedValueType(row, column);
+          }
+          cells.push({ kind: "number", value });
+          break;
+        case "boolean":
+          if (typeof value !== "boolean") throw unsupportedValueType(row, column);
+          cells.push({ kind: "boolean", value });
+          break;
+        default:
+          throw unsupportedValueType(row, column);
+      }
+    }
+    rows.push(cells);
+  }
+  return rows as SetRangeSnapshot["cells"];
+}
+
+function formulaMask(range: Excel.Range, formulaRanges: readonly Excel.Range[]): boolean[][] {
+  const mask = Array.from({ length: range.rowCount }, () =>
+    Array.from({ length: range.columnCount }, () => false),
+  );
+  for (const area of formulaRanges) {
+    const firstRow = area.rowIndex - range.rowIndex;
+    const firstColumn = area.columnIndex - range.columnIndex;
+    for (let row = firstRow; row < firstRow + area.rowCount; row += 1) {
+      for (let column = firstColumn; column < firstColumn + area.columnCount; column += 1) {
+        const maskRow = mask[row];
+        if (maskRow?.[column] === undefined) {
+          throw new ExcelAdapterCapabilityError(
+            "Excel returned a formula outside the target range",
+          );
+        }
+        maskRow[column] = true;
+      }
+    }
+  }
+  return mask;
+}
+
+function unsupportedValueType(row: number, column: number): ExcelAdapterCapabilityError {
+  return new ExcelAdapterCapabilityError(
+    `Cell ${row + 1},${column + 1} has a value type outside the minimal rollback boundary`,
+  );
+}
+
+function stringMatrix(
+  name: string,
+  matrix: unknown,
+  rows: number,
+  columns: number,
+): SetRangeSnapshot["number_formats"] {
+  if (!Array.isArray(matrix) || matrix.length !== rows) {
+    throw new ExcelAdapterCapabilityError(`Excel returned an invalid ${name} matrix`);
+  }
+  const result = matrix.map((row) => {
+    if (
+      !Array.isArray(row) ||
+      row.length !== columns ||
+      row.some((value) => typeof value !== "string")
+    ) {
+      throw new ExcelAdapterCapabilityError(`Excel returned an invalid ${name} matrix`);
+    }
+    return [...row] as string[];
+  });
+  return result as SetRangeSnapshot["number_formats"];
+}
+
+export function sameSnapshotFootprint(left: SetRangeSnapshot, right: SetRangeSnapshot): boolean {
+  if (
+    left.sheet_id !== right.sheet_id ||
+    left.address !== right.address ||
+    left.row_count !== right.row_count ||
+    left.column_count !== right.column_count ||
+    JSON.stringify(left.cells) !== JSON.stringify(right.cells)
+  ) {
+    return false;
+  }
+  return (
+    !right.footprint.number_format ||
+    JSON.stringify(left.number_formats) === JSON.stringify(right.number_formats)
+  );
+}
+
+export function snapshotsEqual(left: SetRangeSnapshot, right: SetRangeSnapshot): boolean {
+  return canonicalSnapshotJSON(left) === canonicalSnapshotJSON(right);
+}
+
+export function canonicalSnapshotJSON(snapshot: SetRangeSnapshot): string {
+  assertValid("set_range snapshot", validateSchema("set_range_snapshot", snapshot));
+  // Match Go encoding/json's default string escaping used by the host after it
+  // recursively sorts object keys. Replacing after JSON.stringify is safe:
+  // these code points are escaped everywhere Go would escape them, including
+  // inside property names.
+  return JSON.stringify(sortJson(snapshot))
+    .replaceAll("&", "\\u0026")
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
+export function encodeSnapshotChunks(snapshot: SetRangeSnapshot): string[] {
+  assertValid("set_range snapshot", validateSchema("set_range_snapshot", snapshot));
+  return splitChunks(encodeBase64Url(JSON.stringify(snapshot)));
+}
+
+export function decodeSnapshotChunks(chunks: readonly string[]): SetRangeSnapshot {
+  if (chunks.length === 0 || chunks.some((chunk) => !/^[A-Za-z0-9_-]*$/.test(chunk))) {
+    throw new RestoreConflictError("Recovery snapshot chunks are invalid");
+  }
+  const decoded: unknown = JSON.parse(decodeBase64Url(chunks.join("")));
+  assertValid("stored recovery snapshot", validateSchema("set_range_snapshot", decoded));
+  return decoded as SetRangeSnapshot;
+}
+
+export async function digestSnapshot(snapshot: SetRangeSnapshot): Promise<string> {
+  if (!globalThis.crypto?.subtle) throw new Error("Web Crypto SHA-256 is unavailable");
+  const bytes = new TextEncoder().encode(canonicalSnapshotJSON(snapshot));
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
+  return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function sortJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortJson);
+  if (typeof value !== "object" || value === null) return value;
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) {
+    result[key] = sortJson((value as Record<string, unknown>)[key]);
+  }
+  return result;
+}
+
+function splitChunks(value: string): string[] {
+  const chunks: string[] = [];
+  for (let index = 0; index < value.length; index += chunkLength) {
+    chunks.push(value.slice(index, index + chunkLength));
+  }
+  return chunks.length === 0 ? [""] : chunks;
+}
+
+function encodeBase64Url(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+function decodeBase64Url(value: string): string {
+  const base64 = value.replaceAll("-", "+").replaceAll("_", "/");
+  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
+function cloneStringMatrix(matrix: readonly (readonly string[])[]): string[][] {
+  return matrix.map((row) => [...row]);
+}
+
+function escapeFormulaLikeLiteral(value: PrimitiveCellValue): PrimitiveCellValue {
+  return typeof value === "string" && /^['+=-]/.test(value) ? `'${value}` : value;
+}
+
+function localAddress(address: string): string {
+  const separator = address.lastIndexOf("!");
+  return separator < 0 ? address : address.slice(separator + 1);
+}
+
+function requireSnapshotId(value: string): void {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(value)) {
+    throw new ExcelAdapterInputError("snapshot id is invalid");
+  }
+}
+
+function supportsRollbackApi(): boolean {
+  return (
+    typeof Office !== "undefined" && Office.context.requirements.isSetSupported("ExcelApi", "1.13")
+  );
+}
+
+function defaultSnapshotId(): string {
+  if (!globalThis.crypto?.randomUUID) {
+    throw new Error("Web Crypto randomUUID is required for recovery snapshots");
+  }
+  return `snapshot-${globalThis.crypto.randomUUID()}`;
+}

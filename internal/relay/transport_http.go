@@ -17,10 +17,14 @@ import (
 )
 
 const (
-	EventsPath           = "/v1/events"
-	AcknowledgementsPath = "/v1/acknowledgements"
-	ResultsPath          = "/v1/results"
-	RegistrationsPath    = "/v1/registrations"
+	EventsPath                        = "/v1/events"
+	AcknowledgementsPath              = "/v1/acknowledgements"
+	ResultsPath                       = "/v1/results"
+	RegistrationsPath                 = "/v1/registrations"
+	RecoverySnapshotsPath             = "/v1/recovery/snapshots"
+	RecoveryBaselinesPath             = "/v1/recovery/baselines"
+	RecoveryRestoreAuthorizationsPath = "/v1/recovery/restore-authorizations"
+	RecoveryRestoredPath              = "/v1/recovery/restored"
 
 	defaultHeartbeatInterval = 15 * time.Second
 	defaultMaxEnvelopeBytes  = 8 << 20
@@ -32,6 +36,8 @@ var (
 	ErrTransportDisconnected  = errors.New("relay transport target disconnected")
 	ErrTransportConflict      = errors.New("relay transport correlation conflict")
 	ErrTransportUnavailable   = errors.New("relay transport backend unavailable")
+	ErrRestoreTokenInvalid    = errors.New("restore token invalid")
+	ErrRestoreKeyUnavailable  = errors.New("restore signing key unavailable")
 
 	// ErrTransportCredentialRejected marks an unproven resume attempt. It must
 	// stay distinct from "not found" so the boundary cannot leak whether the
@@ -88,21 +94,55 @@ type TransportBackend interface {
 	DisconnectStream(SessionID, string) error
 }
 
-type TransportHTTPConfig struct {
-	Backend           TransportBackend
-	BearerValidator   BearerValidator
-	HeartbeatInterval time.Duration
-	MaxEnvelopeBytes  int64
+type RecoveryTransportBackend interface {
+	RegisterRecoverySnapshot(Correlation, string, string, string) error
+	RegisterRecoveryBaseline(Correlation, string, string, string) error
+	AuthorizeRecoveryRestore(Correlation, string, RestoreTokenClaims, string) error
+	MarkRecoveryRestored(Correlation, string, RestoreTokenClaims, string) error
 }
 
-// TransportHTTPHandler serves authenticated SSE, acknowledgement, and result
-// endpoints. TLS and loopback binding are owned by HTTPServer.
+type SnapshotTokenBinding struct {
+	SessionID         string
+	SourceOperationID string
+	SnapshotID        string
+	SnapshotDigest    string
+}
+
+type RestoreTokenIssuer interface {
+	IssueSetRange(SnapshotTokenBinding) (string, error)
+}
+
+type RestoreTokenClaims struct {
+	SessionID         string
+	SourceOperationID string
+	OperationKind     string
+	SnapshotID        string
+	SnapshotDigest    string
+}
+
+type RestoreTokenVerifier interface {
+	VerifyRestoreToken(string) (RestoreTokenClaims, error)
+}
+
+type TransportHTTPConfig struct {
+	Backend              TransportBackend
+	BearerValidator      BearerValidator
+	HeartbeatInterval    time.Duration
+	MaxEnvelopeBytes     int64
+	RestoreTokenIssuer   RestoreTokenIssuer
+	RestoreTokenVerifier RestoreTokenVerifier
+}
+
+// TransportHTTPHandler serves authenticated SSE, acknowledgement, result, and
+// recovery snapshot endpoints. TLS and loopback binding are owned by HTTPServer.
 type TransportHTTPHandler struct {
-	backend           TransportBackend
-	bearerValidator   BearerValidator
-	heartbeatInterval time.Duration
-	maxEnvelopeBytes  int64
-	mux               *http.ServeMux
+	backend              TransportBackend
+	bearerValidator      BearerValidator
+	heartbeatInterval    time.Duration
+	maxEnvelopeBytes     int64
+	restoreTokenIssuer   RestoreTokenIssuer
+	restoreTokenVerifier RestoreTokenVerifier
+	mux                  *http.ServeMux
 }
 
 func NewTransportHTTPHandler(config TransportHTTPConfig) (*TransportHTTPHandler, error) {
@@ -119,17 +159,267 @@ func NewTransportHTTPHandler(config TransportHTTPConfig) (*TransportHTTPHandler,
 		config.MaxEnvelopeBytes = defaultMaxEnvelopeBytes
 	}
 	handler := &TransportHTTPHandler{
-		backend:           config.Backend,
-		bearerValidator:   config.BearerValidator,
-		heartbeatInterval: config.HeartbeatInterval,
-		maxEnvelopeBytes:  config.MaxEnvelopeBytes,
-		mux:               http.NewServeMux(),
+		backend:              config.Backend,
+		bearerValidator:      config.BearerValidator,
+		heartbeatInterval:    config.HeartbeatInterval,
+		maxEnvelopeBytes:     config.MaxEnvelopeBytes,
+		restoreTokenIssuer:   config.RestoreTokenIssuer,
+		restoreTokenVerifier: config.RestoreTokenVerifier,
+		mux:                  http.NewServeMux(),
 	}
 	handler.mux.HandleFunc(EventsPath, handler.serveEvents)
 	handler.mux.HandleFunc(AcknowledgementsPath, handler.acceptAcknowledgement)
 	handler.mux.HandleFunc(ResultsPath, handler.acceptResult)
 	handler.mux.HandleFunc(RegistrationsPath, handler.acceptRegistration)
+	handler.mux.HandleFunc(RecoverySnapshotsPath, handler.acceptRecoverySnapshot)
+	handler.mux.HandleFunc(RecoveryBaselinesPath, handler.acceptRecoveryBaseline)
+	handler.mux.HandleFunc(RecoveryRestoreAuthorizationsPath, handler.acceptRecoveryRestoreAuthorization)
+	handler.mux.HandleFunc(RecoveryRestoredPath, handler.acceptRecoveryRestored)
 	return handler, nil
+}
+
+func (handler *TransportHTTPHandler) acceptRecoverySnapshot(response http.ResponseWriter, request *http.Request) {
+	if !handler.authorize(response, request) {
+		return
+	}
+	if request.Method != http.MethodPost {
+		methodNotAllowed(response, http.MethodPost)
+		return
+	}
+	payload, ok := handler.readJSON(response, request)
+	if !ok {
+		return
+	}
+	if err := protocol.ValidateRecoverySnapshotRegistration(payload); err != nil {
+		http.Error(response, "invalid recovery snapshot registration", http.StatusBadRequest)
+		return
+	}
+	backend, ok := handler.backend.(RecoveryTransportBackend)
+	if !ok || handler.restoreTokenIssuer == nil {
+		http.Error(response, "recovery transport unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var envelope recoverySnapshotEnvelope
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&envelope); err != nil || !validSnapshotDimensions(envelope.Snapshot) {
+		http.Error(response, "invalid recovery snapshot registration", http.StatusBadRequest)
+		return
+	}
+	canonicalSnapshot, err := canonicalJSON(envelope.Snapshot.Raw)
+	if err != nil {
+		http.Error(response, "invalid recovery snapshot registration", http.StatusBadRequest)
+		return
+	}
+	digest := payloadDigest(canonicalSnapshot)
+	token, err := handler.restoreTokenIssuer.IssueSetRange(SnapshotTokenBinding{
+		SessionID:         string(envelope.Session),
+		SourceOperationID: string(envelope.OperationID),
+		SnapshotID:        envelope.SnapshotID,
+		SnapshotDigest:    digest,
+	})
+	if err != nil {
+		http.Error(response, "restore signing unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err := backend.RegisterRecoverySnapshot(envelope.correlation(), envelope.ConnectionID, envelope.SnapshotID, token); err != nil {
+		writeBackendError(response, err)
+		return
+	}
+	result := map[string]any{
+		"version":         protocol.CurrentVersion,
+		"snapshot_id":     envelope.SnapshotID,
+		"snapshot_digest": digest,
+		"restore_token":   token,
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil || protocol.ValidateRecoverySnapshotRegistrationResult(encoded) != nil {
+		http.Error(response, "transport backend unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	response.Header().Set("Cache-Control", "no-store")
+	response.Header().Set("Content-Type", "application/json; charset=utf-8")
+	response.Header().Set("X-Content-Type-Options", "nosniff")
+	response.WriteHeader(http.StatusOK)
+	_, _ = response.Write(encoded)
+}
+
+func (handler *TransportHTTPHandler) acceptRecoveryBaseline(response http.ResponseWriter, request *http.Request) {
+	if !handler.authorize(response, request) {
+		return
+	}
+	if request.Method != http.MethodPost {
+		methodNotAllowed(response, http.MethodPost)
+		return
+	}
+	payload, ok := handler.readJSON(response, request)
+	if !ok {
+		return
+	}
+	if err := protocol.ValidateRecoveryBaselineRegistration(payload); err != nil {
+		http.Error(response, "invalid recovery baseline registration", http.StatusBadRequest)
+		return
+	}
+	backend, ok := handler.backend.(RecoveryTransportBackend)
+	if !ok {
+		http.Error(response, "recovery transport unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var envelope recoveryBaselineEnvelope
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&envelope); err != nil || !validSnapshotDimensions(envelope.Baseline) {
+		http.Error(response, "invalid recovery baseline registration", http.StatusBadRequest)
+		return
+	}
+	canonicalBaseline, err := canonicalJSON(envelope.Baseline.Raw)
+	if err != nil {
+		http.Error(response, "invalid recovery baseline registration", http.StatusBadRequest)
+		return
+	}
+	digest := payloadDigest(canonicalBaseline)
+	if err := backend.RegisterRecoveryBaseline(envelope.correlation(), envelope.ConnectionID, envelope.SnapshotID, digest); err != nil {
+		writeBackendError(response, err)
+		return
+	}
+	result := map[string]any{
+		"version":         protocol.CurrentVersion,
+		"snapshot_id":     envelope.SnapshotID,
+		"baseline_digest": digest,
+		"state":           "ready",
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil || protocol.ValidateRecoveryBaselineRegistrationResult(encoded) != nil {
+		http.Error(response, "transport backend unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	response.Header().Set("Cache-Control", "no-store")
+	response.Header().Set("Content-Type", "application/json; charset=utf-8")
+	response.Header().Set("X-Content-Type-Options", "nosniff")
+	response.WriteHeader(http.StatusOK)
+	_, _ = response.Write(encoded)
+}
+
+func (handler *TransportHTTPHandler) acceptRecoveryRestoreAuthorization(response http.ResponseWriter, request *http.Request) {
+	if !handler.authorize(response, request) {
+		return
+	}
+	if request.Method != http.MethodPost {
+		methodNotAllowed(response, http.MethodPost)
+		return
+	}
+	payload, ok := handler.readJSON(response, request)
+	if !ok {
+		return
+	}
+	if err := protocol.ValidateRecoveryRestoreAuthorization(payload); err != nil {
+		http.Error(response, "invalid restore authorization", http.StatusBadRequest)
+		return
+	}
+	backend, ok := handler.backend.(RecoveryTransportBackend)
+	if !ok || handler.restoreTokenVerifier == nil {
+		http.Error(response, "restore verification unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var envelope recoveryRestoreAuthorizationEnvelope
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&envelope); err != nil {
+		http.Error(response, "invalid restore authorization", http.StatusBadRequest)
+		return
+	}
+	claims, err := handler.restoreTokenVerifier.VerifyRestoreToken(envelope.RestoreToken)
+	if err != nil {
+		writeRestoreVerificationError(response, err)
+		return
+	}
+	if err := backend.AuthorizeRecoveryRestore(envelope.correlation(), envelope.ConnectionID, claims, envelope.RestoreToken); err != nil {
+		writeBackendError(response, err)
+		return
+	}
+	result := map[string]any{
+		"version":             protocol.CurrentVersion,
+		"source_operation_id": claims.SourceOperationID,
+		"snapshot_id":         claims.SnapshotID,
+		"snapshot_digest":     claims.SnapshotDigest,
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil || protocol.ValidateRecoveryRestoreAuthorizationResult(encoded) != nil {
+		http.Error(response, "transport backend unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	writeRecoveryJSON(response, encoded)
+}
+
+func (handler *TransportHTTPHandler) acceptRecoveryRestored(response http.ResponseWriter, request *http.Request) {
+	if !handler.authorize(response, request) {
+		return
+	}
+	if request.Method != http.MethodPost {
+		methodNotAllowed(response, http.MethodPost)
+		return
+	}
+	payload, ok := handler.readJSON(response, request)
+	if !ok {
+		return
+	}
+	if err := protocol.ValidateRecoveryRestoredRegistration(payload); err != nil {
+		http.Error(response, "invalid restored registration", http.StatusBadRequest)
+		return
+	}
+	backend, ok := handler.backend.(RecoveryTransportBackend)
+	if !ok || handler.restoreTokenVerifier == nil {
+		http.Error(response, "restore verification unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var envelope recoveryRestoredEnvelope
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&envelope); err != nil {
+		http.Error(response, "invalid restored registration", http.StatusBadRequest)
+		return
+	}
+	claims, err := handler.restoreTokenVerifier.VerifyRestoreToken(envelope.RestoreToken)
+	if err != nil {
+		writeRestoreVerificationError(response, err)
+		return
+	}
+	if claims.SourceOperationID != envelope.SourceOperationID || claims.SnapshotID != envelope.SnapshotID {
+		http.Error(response, "restore binding mismatch", http.StatusConflict)
+		return
+	}
+	if err := backend.MarkRecoveryRestored(envelope.correlation(), envelope.ConnectionID, claims, envelope.RestoreToken); err != nil {
+		writeBackendError(response, err)
+		return
+	}
+	result := map[string]any{
+		"version":             protocol.CurrentVersion,
+		"source_operation_id": claims.SourceOperationID,
+		"snapshot_id":         claims.SnapshotID,
+		"state":               "restored",
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil || protocol.ValidateRecoveryRestoredRegistrationResult(encoded) != nil {
+		http.Error(response, "transport backend unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	writeRecoveryJSON(response, encoded)
+}
+
+func writeRestoreVerificationError(response http.ResponseWriter, err error) {
+	if errors.Is(err, ErrRestoreKeyUnavailable) {
+		http.Error(response, "restore verification unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	http.Error(response, "invalid restore token", http.StatusConflict)
+}
+
+func writeRecoveryJSON(response http.ResponseWriter, encoded []byte) {
+	response.Header().Set("Cache-Control", "no-store")
+	response.Header().Set("Content-Type", "application/json; charset=utf-8")
+	response.Header().Set("X-Content-Type-Options", "nosniff")
+	response.WriteHeader(http.StatusOK)
+	_, _ = response.Write(encoded)
 }
 
 func (handler *TransportHTTPHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
@@ -413,6 +703,72 @@ type registrationEnvelope struct {
 	Name             string `json:"name"`
 	ActiveSheet      string `json:"active_sheet"`
 	ResumeCredential string `json:"resume_credential,omitempty"`
+}
+
+type recoverySnapshotEnvelope struct {
+	correlationEnvelope
+	ConnectionID string           `json:"connection_id"`
+	SnapshotID   string           `json:"snapshot_id"`
+	Snapshot     snapshotEnvelope `json:"snapshot"`
+}
+
+type recoveryBaselineEnvelope struct {
+	correlationEnvelope
+	ConnectionID string           `json:"connection_id"`
+	SnapshotID   string           `json:"snapshot_id"`
+	Baseline     snapshotEnvelope `json:"baseline"`
+}
+
+type recoveryRestoreAuthorizationEnvelope struct {
+	correlationEnvelope
+	ConnectionID string `json:"connection_id"`
+	RestoreToken string `json:"restore_token"`
+}
+
+type recoveryRestoredEnvelope struct {
+	correlationEnvelope
+	ConnectionID      string `json:"connection_id"`
+	SourceOperationID string `json:"source_operation_id"`
+	SnapshotID        string `json:"snapshot_id"`
+	RestoreToken      string `json:"restore_token"`
+}
+
+type snapshotEnvelope struct {
+	Raw           json.RawMessage
+	RowCount      int
+	ColumnCount   int
+	Cells         [][]json.RawMessage
+	NumberFormats [][]string
+}
+
+func (snapshot *snapshotEnvelope) UnmarshalJSON(payload []byte) error {
+	var fields struct {
+		RowCount      int                 `json:"row_count"`
+		ColumnCount   int                 `json:"column_count"`
+		Cells         [][]json.RawMessage `json:"cells"`
+		NumberFormats [][]string          `json:"number_formats"`
+	}
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return err
+	}
+	snapshot.Raw = append(json.RawMessage(nil), payload...)
+	snapshot.RowCount = fields.RowCount
+	snapshot.ColumnCount = fields.ColumnCount
+	snapshot.Cells = fields.Cells
+	snapshot.NumberFormats = fields.NumberFormats
+	return nil
+}
+
+func validSnapshotDimensions(snapshot snapshotEnvelope) bool {
+	if snapshot.RowCount < 1 || snapshot.ColumnCount < 1 || len(snapshot.Cells) != snapshot.RowCount || len(snapshot.NumberFormats) != snapshot.RowCount {
+		return false
+	}
+	for row := 0; row < snapshot.RowCount; row++ {
+		if len(snapshot.Cells[row]) != snapshot.ColumnCount || len(snapshot.NumberFormats[row]) != snapshot.ColumnCount {
+			return false
+		}
+	}
+	return true
 }
 
 type correlationEnvelope struct {

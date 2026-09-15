@@ -92,6 +92,44 @@ func ValidateSessionRegistrationResult(raw []byte) error {
 	return Validate("session_registration_result", raw)
 }
 
+// ValidateRecoverySnapshotRegistration validates the transient Add-in
+// snapshot registration envelope before any digest or token is issued.
+func ValidateRecoverySnapshotRegistration(raw []byte) error {
+	return Validate("recovery_snapshot_registration", raw)
+}
+
+// ValidateRecoverySnapshotRegistrationResult validates the durable ACK shape.
+func ValidateRecoverySnapshotRegistrationResult(raw []byte) error {
+	return Validate("recovery_snapshot_registration_result", raw)
+}
+
+// ValidateRecoveryBaselineRegistration validates the transient actual
+// post-mutation baseline before the host computes its digest.
+func ValidateRecoveryBaselineRegistration(raw []byte) error {
+	return Validate("recovery_baseline_registration", raw)
+}
+
+// ValidateRecoveryBaselineRegistrationResult validates the durable ready ACK.
+func ValidateRecoveryBaselineRegistrationResult(raw []byte) error {
+	return Validate("recovery_baseline_registration_result", raw)
+}
+
+func ValidateRecoveryRestoreAuthorization(raw []byte) error {
+	return Validate("recovery_restore_authorization", raw)
+}
+
+func ValidateRecoveryRestoreAuthorizationResult(raw []byte) error {
+	return Validate("recovery_restore_authorization_result", raw)
+}
+
+func ValidateRecoveryRestoredRegistration(raw []byte) error {
+	return Validate("recovery_restored_registration", raw)
+}
+
+func ValidateRecoveryRestoredRegistrationResult(raw []byte) error {
+	return Validate("recovery_restored_registration_result", raw)
+}
+
 // ValidateOperationStatus validates an operation status object.
 func ValidateOperationStatus(raw []byte) error { return Validate("operation_status", raw) }
 

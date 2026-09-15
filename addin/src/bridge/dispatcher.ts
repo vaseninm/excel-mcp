@@ -22,15 +22,24 @@ export interface RecoveryState {
 /** Recovery for an operation that never had a snapshot to begin with. */
 const noRecovery: RecoveryState = {
   state: "unavailable",
-  reason: "This operation kind does not support rollback yet",
+  reason: "recovery_not_supported",
 };
 
 export interface CommandContext {
   readonly session: string;
   readonly tool: string;
   readonly args: Record<string, unknown>;
+  readonly requestId: string;
+  readonly nonce: string;
+  readonly deliveryId: string;
+  /** Current authenticated Add-in transport connection, when dispatched by the transport. */
+  readonly connectionId?: string;
   /** Present exactly for executing mutations. */
   readonly operationId?: string;
+}
+
+export interface DispatchTransportContext {
+  readonly connectionId: string;
 }
 
 export interface HandlerOutcome {
@@ -44,6 +53,14 @@ export interface HandlerOutcome {
 }
 
 export type CommandHandler = (context: CommandContext) => Promise<HandlerOutcome>;
+
+/** Exact UTF-8 size of the successful read envelope posted to the relay. */
+export function readSuccessEnvelopeByteLength(context: CommandContext, result: unknown): number {
+  if (context.operationId !== undefined) {
+    throw new Error("Read envelope sizing does not accept mutation operations");
+  }
+  return new TextEncoder().encode(JSON.stringify(readSuccessEnvelope(context, result))).byteLength;
+}
 
 /**
  * Error carrying a normalized code. Handlers that can prove what happened to
@@ -113,7 +130,10 @@ export class Dispatcher {
    * Validates, executes and returns one serializable result envelope.
    * Throws only when the command cannot be correlated to a reply at all.
    */
-  async dispatch(command: unknown): Promise<Record<string, unknown>> {
+  async dispatch(
+    command: unknown,
+    transportContext?: DispatchTransportContext,
+  ): Promise<Record<string, unknown>> {
     const validation = validateCommand(command);
     const envelope = correlatable(command);
     if (!envelope) {
@@ -141,7 +161,7 @@ export class Dispatcher {
       );
     }
 
-    return this.#serialize(() => this.#execute(handler, envelope));
+    return this.#serialize(() => this.#execute(handler, envelope, transportContext));
   }
 
   /** Runs work after everything already queued, whatever its outcome. */
@@ -158,11 +178,16 @@ export class Dispatcher {
   async #execute(
     handler: CommandHandler,
     envelope: CommandEnvelope,
+    transportContext?: DispatchTransportContext,
   ): Promise<Record<string, unknown>> {
     const context: CommandContext = {
       session: envelope.session,
       tool: envelope.tool,
       args: envelope.arguments,
+      requestId: envelope.id,
+      nonce: envelope.nonce,
+      deliveryId: envelope.delivery_id,
+      ...(transportContext === undefined ? {} : { connectionId: transportContext.connectionId }),
       ...(envelope.operation_id === undefined ? {} : { operationId: envelope.operation_id }),
     };
     let outcome: HandlerOutcome;
@@ -175,6 +200,20 @@ export class Dispatcher {
   }
 
   #success(envelope: CommandEnvelope, outcome: HandlerOutcome): Record<string, unknown> {
+    if (envelope.operation_id === undefined) {
+      return this.#checked(
+        readSuccessEnvelope(
+          {
+            session: envelope.session,
+            requestId: envelope.id,
+            nonce: envelope.nonce,
+            deliveryId: envelope.delivery_id,
+          },
+          outcome.result,
+        ),
+        envelope,
+      );
+    }
     const result: Record<string, unknown> = {
       version: protocolVersion,
       id: envelope.id,
@@ -184,14 +223,12 @@ export class Dispatcher {
       ok: true,
       result: outcome.result,
     };
-    if (envelope.operation_id !== undefined) {
-      const preview = isPreview(outcome.result);
-      result.operation_id = envelope.operation_id;
-      result.execution_state = preview ? "not_started" : "succeeded";
-      result.mutation_outcome = preview ? "not_applied" : (outcome.mutation?.outcome ?? "applied");
-      result.recovery = outcome.mutation?.recovery ?? noRecovery;
-      result.retry_safe = false;
-    }
+    const preview = isPreview(outcome.result);
+    result.operation_id = envelope.operation_id;
+    result.execution_state = preview ? "not_started" : "succeeded";
+    result.mutation_outcome = preview ? "not_applied" : (outcome.mutation?.outcome ?? "applied");
+    result.recovery = outcome.mutation?.recovery ?? noRecovery;
+    result.retry_safe = false;
     return this.#checked(result, envelope);
   }
 
@@ -237,11 +274,9 @@ export class Dispatcher {
     if (envelope.operation_id !== undefined) {
       const outcome = options.notStarted ? "not_applied" : (options.outcome ?? "unknown");
       result.operation_id = envelope.operation_id;
-      result.execution_state = options.notStarted
-        ? "not_started"
-        : outcome === "unknown"
-          ? "unknown"
-          : "failed";
+      // Reaching this path means the handler has settled with an error. The
+      // workbook effect may still be unknown, but execution is terminal.
+      result.execution_state = options.notStarted ? "not_started" : "failed";
       result.mutation_outcome = outcome;
       result.recovery = options.recovery ?? noRecovery;
       // Only a mutation that provably never started may be retried as is.
@@ -295,6 +330,21 @@ export class Dispatcher {
     }
     return result;
   }
+}
+
+function readSuccessEnvelope(
+  context: Pick<CommandContext, "session" | "requestId" | "nonce" | "deliveryId">,
+  result: unknown,
+): Record<string, unknown> {
+  return {
+    version: protocolVersion,
+    id: context.requestId,
+    session: context.session,
+    nonce: context.nonce,
+    delivery_id: context.deliveryId,
+    ok: true,
+    result,
+  };
 }
 
 function isPreview(result: unknown): boolean {

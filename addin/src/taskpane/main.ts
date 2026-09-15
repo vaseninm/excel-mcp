@@ -1,16 +1,25 @@
 // Taskpane entry point: pair with the local relay, then register this workbook
 // as a session and hold the command stream open.
 //
-// No Excel tool handlers are registered yet, so the dispatcher answers every
-// command with UNKNOWN_TOOL. Reading and writing the workbook belong to later
-// tasks; the only workbook access here is the name and active sheet needed to
-// register.
+// Compact reads and the recovery-gated set_range/restore_operation slice are
+// available after pairing.
 import "./taskpane.css";
 import { Dispatcher } from "../bridge/dispatcher";
 import { browserPairingStorage, type PairingCredential, PairingStore } from "../bridge/pairing";
 import { RelayClient } from "../bridge/relay-client";
 import { AddinTransport, type TransportStatus, type WorkbookIdentity } from "../bridge/transport";
+import {
+  createReadHandlers,
+  createRestoreOperationHandler,
+  createSetRangeHandler,
+} from "../excel/handlers";
 import { officeWorkbookIdentity } from "../excel/identity";
+import { OfficeWorkbookAdapter } from "../excel/office-workbook-adapter";
+import {
+  HostVerifiedSetRangeRestorer,
+  OfficeRecoveryStore,
+  SetRangeRecoveryCoordinator,
+} from "../excel/rollback";
 import { PairingController, type PairingState, type PairingView } from "./pairing-controller";
 
 function required<T extends Element>(id: string): T {
@@ -64,9 +73,18 @@ function mount(): void {
       showRelay("Панель должна открываться с HTTPS-адреса локального сервера.", "failed");
       return;
     }
+    const adapter = new OfficeWorkbookAdapter();
+    const recoveryStore = new OfficeRecoveryStore();
+    const recovery = new SetRangeRecoveryCoordinator({ store: recoveryStore, client });
+    const restorer = new HostVerifiedSetRangeRestorer({ store: recoveryStore, client });
+    const handlers = {
+      ...createReadHandlers(adapter, client),
+      set_range: createSetRangeHandler(adapter, recovery),
+      restore_operation: createRestoreOperationHandler(restorer),
+    };
     const started = new AddinTransport({
       client,
-      dispatcher: new Dispatcher({}),
+      dispatcher: new Dispatcher(handlers),
       identity,
       onStatus: (state) => {
         const suffix = state.retained > 0 ? ` Ожидают отправки: ${state.retained}.` : "";

@@ -77,6 +77,54 @@ func (backend TransportBackend) AcknowledgeDelivery(correlation relay.Correlatio
 	return mapTransportError(backend.Registry.Acknowledge(correlation))
 }
 
+func (backend TransportBackend) RegisterRecoverySnapshot(correlation relay.Correlation, connectionID, snapshotID, restoreToken string) error {
+	if backend.Registry == nil {
+		return relay.ErrTransportUnavailable
+	}
+	return mapTransportError(backend.Registry.RegisterRecoverySnapshot(
+		correlation,
+		ConnectionID(connectionID),
+		snapshotID,
+		restoreToken,
+	))
+}
+
+func (backend TransportBackend) RegisterRecoveryBaseline(correlation relay.Correlation, connectionID, snapshotID, baselineDigest string) error {
+	if backend.Registry == nil {
+		return relay.ErrTransportUnavailable
+	}
+	return mapTransportError(backend.Registry.RegisterRecoveryBaseline(
+		correlation,
+		ConnectionID(connectionID),
+		snapshotID,
+		baselineDigest,
+	))
+}
+
+func (backend TransportBackend) AuthorizeRecoveryRestore(correlation relay.Correlation, connectionID string, claims relay.RestoreTokenClaims, restoreToken string) error {
+	if backend.Registry == nil {
+		return relay.ErrTransportUnavailable
+	}
+	return mapTransportError(backend.Registry.AuthorizeRecoveryRestore(
+		correlation,
+		ConnectionID(connectionID),
+		claims,
+		restoreToken,
+	))
+}
+
+func (backend TransportBackend) MarkRecoveryRestored(correlation relay.Correlation, connectionID string, claims relay.RestoreTokenClaims, restoreToken string) error {
+	if backend.Registry == nil {
+		return relay.ErrTransportUnavailable
+	}
+	return mapTransportError(backend.Registry.MarkRecoveryRestored(
+		correlation,
+		ConnectionID(connectionID),
+		claims,
+		restoreToken,
+	))
+}
+
 func (backend TransportBackend) CompleteDelivery(correlation relay.Correlation, completion relay.Completion, payload []byte, recovery relay.TransportRecovery) (relay.CompletionDisposition, error) {
 	if backend.Registry == nil {
 		return "", relay.ErrTransportUnavailable

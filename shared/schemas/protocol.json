@@ -10,6 +10,12 @@
       "maxLength": 256,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
     },
+    "office_object_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Opaque stable identifier returned by Office.js. Its host-defined representation is preserved verbatim."
+    },
     "token": {
       "type": "string",
       "minLength": 1,
@@ -185,6 +191,373 @@
       "type": "string",
       "pattern": "^\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6}(?::\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]{0,6})?$",
       "description": "Unqualified rectangular A1 address; geometry and grid bounds require semantic validation."
+    },
+    "typed_snapshot_cell": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "blank"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "number"
+            },
+            "value": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "boolean"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "formula"
+            },
+            "formula": {
+              "type": "string",
+              "minLength": 2,
+              "pattern": "^="
+            }
+          },
+          "required": [
+            "kind",
+            "formula"
+          ]
+        }
+      ],
+      "description": "Inert snapshot cell. Formula text is data and is never evaluated on the snapshot sheet."
+    },
+    "set_range_snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "sheet_id": {
+          "$ref": "#/$defs/office_object_id"
+        },
+        "address": {
+          "$ref": "#/$defs/range"
+        },
+        "row_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "column_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        },
+        "cells": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/typed_snapshot_cell"
+            }
+          }
+        },
+        "number_formats": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          }
+        },
+        "footprint": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "contents": {
+              "const": true
+            },
+            "number_format": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "contents",
+            "number_format"
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "sheet_id",
+        "address",
+        "row_count",
+        "column_count",
+        "cells",
+        "number_formats",
+        "footprint"
+      ],
+      "description": "Minimal set_range snapshot for scalar formulas, typed constants/blanks and number format. Matrix dimensions are checked semantically."
+    },
+    "recovery_snapshot_registration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "nonce": {
+          "$ref": "#/$defs/identifier"
+        },
+        "delivery_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "connection_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "snapshot_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/set_range_snapshot"
+        }
+      },
+      "required": [
+        "version",
+        "id",
+        "session",
+        "nonce",
+        "delivery_id",
+        "operation_id",
+        "connection_id",
+        "snapshot_id",
+        "snapshot"
+      ],
+      "description": "Authenticated transient Add-in registration. The host hashes snapshot but persists only its signed token and opaque reference."
+    },
+    "recovery_snapshot_registration_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "snapshot_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "snapshot_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "restore_token": {
+          "$ref": "#/$defs/token"
+        }
+      },
+      "required": [
+        "version",
+        "snapshot_id",
+        "snapshot_digest",
+        "restore_token"
+      ],
+      "description": "Durable ACK that the host bound the verified snapshot digest to the source operation before mutation."
+    },
+    "recovery_baseline_registration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "nonce": {
+          "$ref": "#/$defs/identifier"
+        },
+        "delivery_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "connection_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "snapshot_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "baseline": {
+          "$ref": "#/$defs/set_range_snapshot"
+        }
+      },
+      "required": [
+        "version",
+        "id",
+        "session",
+        "nonce",
+        "delivery_id",
+        "operation_id",
+        "connection_id",
+        "snapshot_id",
+        "baseline"
+      ],
+      "description": "Authenticated transient Add-in registration. The host hashes the verified post-mutation baseline but persists only its digest."
+    },
+    "recovery_baseline_registration_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "snapshot_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "baseline_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "state": {
+          "const": "ready"
+        }
+      },
+      "required": [
+        "version",
+        "snapshot_id",
+        "baseline_digest",
+        "state"
+      ],
+      "description": "Durable ACK that the host independently hashed and registered the actual post-mutation baseline."
+    },
+    "recovery_restore_authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/version" },
+        "id": { "$ref": "#/$defs/identifier" },
+        "session": { "$ref": "#/$defs/identifier" },
+        "nonce": { "$ref": "#/$defs/identifier" },
+        "delivery_id": { "$ref": "#/$defs/identifier" },
+        "operation_id": { "$ref": "#/$defs/identifier" },
+        "connection_id": { "$ref": "#/$defs/identifier" },
+        "restore_token": { "$ref": "#/$defs/token" }
+      },
+      "required": [
+        "version", "id", "session", "nonce", "delivery_id", "operation_id",
+        "connection_id", "restore_token"
+      ],
+      "description": "Current restore_operation asks the host to verify its token and durable source readiness before touching Excel."
+    },
+    "recovery_restore_authorization_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/version" },
+        "source_operation_id": { "$ref": "#/$defs/identifier" },
+        "snapshot_id": { "$ref": "#/$defs/identifier" },
+        "snapshot_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": ["version", "source_operation_id", "snapshot_id", "snapshot_digest"],
+      "description": "Host-verified source binding. It is valid only for the current correlated restore delivery."
+    },
+    "recovery_restored_registration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/version" },
+        "id": { "$ref": "#/$defs/identifier" },
+        "session": { "$ref": "#/$defs/identifier" },
+        "nonce": { "$ref": "#/$defs/identifier" },
+        "delivery_id": { "$ref": "#/$defs/identifier" },
+        "operation_id": { "$ref": "#/$defs/identifier" },
+        "connection_id": { "$ref": "#/$defs/identifier" },
+        "source_operation_id": { "$ref": "#/$defs/identifier" },
+        "snapshot_id": { "$ref": "#/$defs/identifier" },
+        "restore_token": { "$ref": "#/$defs/token" }
+      },
+      "required": [
+        "version", "id", "session", "nonce", "delivery_id", "operation_id",
+        "connection_id", "source_operation_id", "snapshot_id", "restore_token"
+      ],
+      "description": "The same authorized Add-in delivery reports that local restore and verification completed successfully."
+    },
+    "recovery_restored_registration_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/version" },
+        "source_operation_id": { "$ref": "#/$defs/identifier" },
+        "snapshot_id": { "$ref": "#/$defs/identifier" },
+        "state": { "const": "restored" }
+      },
+      "required": ["version", "source_operation_id", "snapshot_id", "state"],
+      "description": "Durable ACK that source and current restore operation records were atomically staged as restored."
     },
     "source_range": {
       "type": "string",
@@ -767,7 +1140,7 @@
         "range",
         "operation_id"
       ],
-      "description": "Write supplied properties. Matrices must match the target independently; null formula slots preserve value-path selection. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: small writes execute.",
+      "description": "Write supplied properties. Matrices must match the target independently; null formula slots select the corresponding value path and therefore require a values matrix. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: small writes execute.",
       "anyOf": [
         {
           "required": [
@@ -788,6 +1161,29 @@
           "required": [
             "format"
           ]
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "formulas": {
+                "contains": {
+                  "contains": {
+                    "type": "null"
+                  }
+                }
+              }
+            },
+            "required": [
+              "formulas"
+            ]
+          },
+          "then": {
+            "required": [
+              "values"
+            ]
+          }
         }
       ]
     },
@@ -3333,7 +3729,7 @@
           "minLength": 1
         },
         "sheet_id": {
-          "$ref": "#/$defs/identifier"
+          "$ref": "#/$defs/office_object_id"
         },
         "address": {
           "$ref": "#/$defs/range"

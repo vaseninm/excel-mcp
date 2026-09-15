@@ -1,6 +1,7 @@
 package operations
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"excel-mcp/internal/protocol"
 	"excel-mcp/internal/relay"
 )
 
@@ -43,6 +45,363 @@ func TestDispatchCommitFailureLeavesOperationNotStarted(t *testing.T) {
 	}
 	if status.Record.Dispatch != DispatchQueued || status.Record.Execution != relay.ExecutionNotStarted {
 		t.Fatalf("failed dispatch status = %+v", status.Record)
+	}
+}
+
+func TestRegisterSnapshotIsDurableIdempotentAndCarriesNoPayload(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "operations")
+	journal, err := Open(Config{Directory: directory, Now: func() time.Time { return testTime }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := internalIdentity("operation-snapshot")
+	if _, created, err := journal.Reserve(identity); err != nil || !created {
+		t.Fatalf("reserve = (%t, %v)", created, err)
+	}
+	if err := journal.MarkPossiblyDispatched(identity.OperationID, identity.Correlation); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.RegisterSnapshot(identity.OperationID, identity.Correlation, "snapshot-a", "opaque-token-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.RegisterSnapshot(identity.OperationID, identity.Correlation, "snapshot-a", "opaque-token-a"); err != nil {
+		t.Fatalf("idempotent registration = %v", err)
+	}
+	if err := journal.RegisterSnapshot(identity.OperationID, identity.Correlation, "snapshot-b", "opaque-token-b"); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("conflicting registration = %v", err)
+	}
+
+	restarted, err := Open(Config{Directory: directory, Now: func() time.Time { return testTime.Add(time.Minute) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := restarted.Status(identity.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := (Recovery{State: "pending", SnapshotID: "snapshot-a", RestoreToken: "opaque-token-a", Reason: RecoveryReasonBaselinePending})
+	if status.Record.Recovery != want {
+		t.Fatalf("recovery = %+v, want %+v", status.Record.Recovery, want)
+	}
+	ledger, err := os.ReadFile(filepath.Join(directory, "operations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(ledger, []byte(`"values"`)) || bytes.Contains(ledger, []byte(`"formulas"`)) {
+		t.Fatalf("ledger retained workbook payload: %s", ledger)
+	}
+}
+
+func TestRegisterSnapshotCommitFailureDoesNotPublishRecovery(t *testing.T) {
+	journal := openInternalJournal(t)
+	identity := internalIdentity("operation-failed-snapshot")
+	if _, created, err := journal.Reserve(identity); err != nil || !created {
+		t.Fatalf("reserve = (%t, %v)", created, err)
+	}
+	if err := journal.MarkPossiblyDispatched(identity.OperationID, identity.Correlation); err != nil {
+		t.Fatal(err)
+	}
+	diskErr := errors.New("snapshot fsync failed")
+	journal.writeFile = func(string, []byte, os.FileMode) error { return diskErr }
+	if err := journal.RegisterSnapshot(identity.OperationID, identity.Correlation, "snapshot-a", "opaque-token-a"); !errors.Is(err, diskErr) {
+		t.Fatalf("registration error = %v", err)
+	}
+	status, err := journal.Status(identity.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Record.Recovery != UnavailableRecovery(RecoveryReasonSnapshotNotRegistered) {
+		t.Fatalf("failed registration published recovery: %+v", status.Record.Recovery)
+	}
+}
+
+func TestRegisterSnapshotAfterMarkUnknownRequiresCurrentCorrelation(t *testing.T) {
+	journal := openInternalJournal(t)
+	identity := internalIdentity("operation-unknown-snapshot")
+	if _, created, err := journal.Reserve(identity); err != nil || !created {
+		t.Fatalf("reserve = (%t, %v)", created, err)
+	}
+	if err := journal.MarkPossiblyDispatched(identity.OperationID, identity.Correlation); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.MarkUnknown(identity.OperationID); err != nil {
+		t.Fatal(err)
+	}
+
+	wrongCorrelation := identity.Correlation
+	wrongCorrelation.DeliveryID = "delivery-other"
+	if err := journal.RegisterSnapshot(identity.OperationID, wrongCorrelation, "snapshot-a", "opaque-token-a"); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("mismatched correlation registration = %v, want conflict", err)
+	}
+	if err := journal.RegisterSnapshot(identity.OperationID, identity.Correlation, "snapshot-a", "opaque-token-a"); err != nil {
+		t.Fatalf("registration after unknown = %v", err)
+	}
+}
+
+func TestRegisterSnapshotRejectsQueuedOperation(t *testing.T) {
+	journal := openInternalJournal(t)
+	identity := internalIdentity("operation-queued-snapshot")
+	if _, created, err := journal.Reserve(identity); err != nil || !created {
+		t.Fatalf("reserve = (%t, %v)", created, err)
+	}
+	if err := journal.RegisterSnapshot(identity.OperationID, identity.Correlation, "snapshot-a", "opaque-token-a"); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("queued registration = %v, want conflict", err)
+	}
+}
+
+func TestBaselineAndRestoreTransitionsAreDurableAndBound(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "operations")
+	journal, err := Open(Config{Directory: directory, Now: func() time.Time { return testTime }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := internalIdentity("operation-recovery-transitions")
+	if _, created, err := journal.Reserve(identity); err != nil || !created {
+		t.Fatalf("reserve = (%t, %v)", created, err)
+	}
+	if err := journal.MarkPossiblyDispatched(identity.OperationID, identity.Correlation); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.RegisterSnapshot(identity.OperationID, identity.Correlation, "snapshot-a", "opaque-token-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.RegisterBaseline(identity.OperationID, identity.Correlation, "snapshot-a", "not-a-digest"); !errors.Is(err, ErrInvalidIdentity) {
+		t.Fatalf("invalid baseline digest error = %v", err)
+	}
+	baselineDigest := payloadDigest([]byte("typed baseline"))
+	if err := journal.RegisterBaseline(identity.OperationID, identity.Correlation, "snapshot-a", baselineDigest); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.RegisterBaseline(identity.OperationID, identity.Correlation, "snapshot-a", baselineDigest); err != nil {
+		t.Fatalf("idempotent baseline registration = %v", err)
+	}
+	if err := journal.RegisterBaseline(identity.OperationID, identity.Correlation, "snapshot-a", payloadDigest([]byte("different baseline"))); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("conflicting baseline registration = %v", err)
+	}
+
+	recovery := Recovery{State: "ready", SnapshotID: "snapshot-a", RestoreToken: "opaque-token-a"}
+	body := json.RawMessage(`{"written":true}`)
+	completion := relay.Completion{Execution: relay.ExecutionSucceeded, Outcome: relay.MutationApplied, PayloadDigest: payloadDigest(body)}
+	if disposition, err := journal.Complete(identity.OperationID, identity.Correlation, completion, body, recovery); err != nil || disposition != relay.CompletionApplied {
+		t.Fatalf("complete = (%s, %v)", disposition, err)
+	}
+
+	restarted, err := Open(Config{Directory: directory, Now: func() time.Time { return testTime.Add(time.Minute) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := restarted.Status(identity.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Record.Recovery != recovery || status.Record.BaselineDigest != baselineDigest {
+		t.Fatalf("ready status = %+v", status.Record)
+	}
+	restoreIdentity := internalIdentity("operation-restore")
+	restoreIdentity.Tool = "restore_operation"
+	restoreIdentity.Arguments = json.RawMessage(`{"operation_id":"operation-restore","restore_token":"opaque-token-a"}`)
+	restoreIdentity.Correlation.RequestID = "request-restore"
+	restoreIdentity.Correlation.Nonce = "nonce-restore"
+	restoreIdentity.Correlation.DeliveryID = "delivery-restore"
+	if _, created, err := restarted.Reserve(restoreIdentity); err != nil || !created {
+		t.Fatalf("reserve restore = (%t, %v)", created, err)
+	}
+	if err := restarted.MarkPossiblyDispatched(restoreIdentity.OperationID, restoreIdentity.Correlation); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.AuthorizeRestore(restoreIdentity.OperationID, restoreIdentity.Correlation, identity.OperationID, "snapshot-a", "opaque-token-a"); err != nil {
+		t.Fatal(err)
+	}
+	afterAuthorization, err := Open(Config{Directory: directory, Now: func() time.Time { return testTime.Add(2 * time.Minute) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := afterAuthorization.MarkRestored(identity.OperationID, "snapshot-a", "wrong-token", restoreIdentity.OperationID, restoreIdentity.Correlation); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("wrong-token restore = %v", err)
+	}
+	if err := afterAuthorization.MarkRestored(identity.OperationID, "snapshot-a", "opaque-token-a", restoreIdentity.OperationID, restoreIdentity.Correlation); err != nil {
+		t.Fatal(err)
+	}
+	if err := afterAuthorization.MarkRestored(identity.OperationID, "snapshot-a", "opaque-token-a", restoreIdentity.OperationID, restoreIdentity.Correlation); err != nil {
+		t.Fatalf("idempotent restored transition = %v", err)
+	}
+	status, err = afterAuthorization.Status(identity.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Record.Recovery != (Recovery{State: "restored", SnapshotID: "snapshot-a"}) || status.Record.BaselineDigest != "" {
+		t.Fatalf("restored status = %+v", status.Record)
+	}
+	restoreStatus, err := afterAuthorization.Status(restoreIdentity.OperationID)
+	if err != nil || restoreStatus.Record.Recovery != (Recovery{State: "restored", SnapshotID: "snapshot-a"}) {
+		t.Fatalf("staged restore status = (%+v, %v)", restoreStatus.Record, err)
+	}
+	restoreBody := json.RawMessage(`{"restored":true}`)
+	restoreCompletion := relay.Completion{Execution: relay.ExecutionSucceeded, Outcome: relay.MutationApplied, PayloadDigest: payloadDigest(restoreBody)}
+	if _, err := afterAuthorization.Complete(restoreIdentity.OperationID, restoreIdentity.Correlation, restoreCompletion, restoreBody, restoreStatus.Record.Recovery); err != nil {
+		t.Fatalf("complete restore = %v", err)
+	}
+}
+
+func TestUnknownReadySourceCanBeRestoredWithoutBecomingRetryable(t *testing.T) {
+	journal := openInternalJournal(t)
+	source := internalIdentity("operation-unknown-ready-source")
+	if _, created, err := journal.Reserve(source); err != nil || !created {
+		t.Fatalf("reserve source = (%t, %v)", created, err)
+	}
+	if err := journal.MarkPossiblyDispatched(source.OperationID, source.Correlation); err != nil {
+		t.Fatal(err)
+	}
+	const token = "opaque-token-unknown-ready"
+	if err := journal.RegisterSnapshot(source.OperationID, source.Correlation, "snapshot-unknown-ready", token); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.RegisterBaseline(source.OperationID, source.Correlation, "snapshot-unknown-ready", payloadDigest([]byte("actual partial baseline"))); err != nil {
+		t.Fatal(err)
+	}
+
+	restore := internalIdentity("operation-restore-unknown-ready")
+	restore.Tool = "restore_operation"
+	restore.Arguments = json.RawMessage(`{"operation_id":"operation-restore-unknown-ready","restore_token":"opaque-token-unknown-ready"}`)
+	restore.Correlation.RequestID = "request-restore-unknown-ready"
+	restore.Correlation.Nonce = "nonce-restore-unknown-ready"
+	restore.Correlation.DeliveryID = "delivery-restore-unknown-ready"
+	if _, created, err := journal.Reserve(restore); err != nil || !created {
+		t.Fatalf("reserve restore = (%t, %v)", created, err)
+	}
+	if err := journal.MarkPossiblyDispatched(restore.OperationID, restore.Correlation); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.AuthorizeRestore(restore.OperationID, restore.Correlation, source.OperationID, "snapshot-unknown-ready", token); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("running source authorization = %v, want conflict", err)
+	}
+	if err := journal.MarkUnknown(source.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.AuthorizeRestore(restore.OperationID, restore.Correlation, source.OperationID, "snapshot-unknown-ready", token); err != nil {
+		t.Fatalf("authorize unknown/ready source: %v", err)
+	}
+	if err := journal.MarkRestored(source.OperationID, "snapshot-unknown-ready", token, restore.OperationID, restore.Correlation); err != nil {
+		t.Fatalf("mark unknown/ready source restored: %v", err)
+	}
+	status, err := journal.Status(source.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Record.Dispatch != DispatchPossiblyDispatched || status.Record.Execution != relay.ExecutionUnknown || status.Record.Outcome != relay.MutationUnknown || status.Record.Recovery != (Recovery{State: "restored", SnapshotID: "snapshot-unknown-ready"}) || status.Record.BaselineDigest != "" || status.ResultAvailable {
+		t.Fatalf("restored unknown source status = %+v", status)
+	}
+}
+
+func TestRegisterBaselineAfterMarkUnknownRequiresCurrentCorrelation(t *testing.T) {
+	journal := openInternalJournal(t)
+	identity := internalIdentity("operation-unknown-baseline")
+	if _, created, err := journal.Reserve(identity); err != nil || !created {
+		t.Fatalf("reserve = (%t, %v)", created, err)
+	}
+	if err := journal.MarkPossiblyDispatched(identity.OperationID, identity.Correlation); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.RegisterSnapshot(identity.OperationID, identity.Correlation, "snapshot-a", "opaque-token-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.MarkUnknown(identity.OperationID); err != nil {
+		t.Fatal(err)
+	}
+
+	baselineDigest := payloadDigest([]byte("typed baseline"))
+	wrongCorrelation := identity.Correlation
+	wrongCorrelation.DeliveryID = "delivery-other"
+	if err := journal.RegisterBaseline(identity.OperationID, wrongCorrelation, "snapshot-a", baselineDigest); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("mismatched correlation baseline = %v, want conflict", err)
+	}
+	if err := journal.RegisterBaseline(identity.OperationID, identity.Correlation, "snapshot-a", baselineDigest); err != nil {
+		t.Fatalf("baseline after unknown = %v", err)
+	}
+}
+
+func TestRegisterBaselineRejectsQueuedOperation(t *testing.T) {
+	journal := openInternalJournal(t)
+	identity := internalIdentity("operation-queued-baseline")
+	if _, created, err := journal.Reserve(identity); err != nil || !created {
+		t.Fatalf("reserve = (%t, %v)", created, err)
+	}
+	if err := journal.RegisterBaseline(identity.OperationID, identity.Correlation, "snapshot-a", payloadDigest([]byte("typed baseline"))); !errors.Is(err, ErrOperationConflict) {
+		t.Fatalf("queued baseline = %v, want conflict", err)
+	}
+}
+
+func TestCompletionCannotInventReadyRecovery(t *testing.T) {
+	journal := openInternalJournal(t)
+	identity := internalIdentity("operation-unregistered-ready")
+	if _, created, err := journal.Reserve(identity); err != nil || !created {
+		t.Fatalf("reserve = (%t, %v)", created, err)
+	}
+	if err := journal.MarkPossiblyDispatched(identity.OperationID, identity.Correlation); err != nil {
+		t.Fatal(err)
+	}
+	body := json.RawMessage(`{"written":true}`)
+	completion := relay.Completion{Execution: relay.ExecutionSucceeded, Outcome: relay.MutationApplied, PayloadDigest: payloadDigest(body)}
+	_, err := journal.Complete(identity.OperationID, identity.Correlation, completion, body, Recovery{State: "ready", SnapshotID: "snapshot-a", RestoreToken: "opaque-token-a"})
+	if !errors.Is(err, ErrCompletionConflict) {
+		t.Fatalf("unregistered ready completion error = %v", err)
+	}
+}
+
+func TestBlockedCompletionMustMatchDurablePendingRecovery(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string
+		recovery Recovery
+		wantErr  bool
+	}{
+		{
+			name:     "exact registered binding",
+			recovery: Recovery{State: "blocked", SnapshotID: "snapshot-a", RestoreToken: "opaque-token-a", Reason: RecoveryReasonBaselineUnverified},
+		},
+		{
+			name:     "different snapshot",
+			recovery: Recovery{State: "blocked", SnapshotID: "snapshot-b", RestoreToken: "opaque-token-a", Reason: RecoveryReasonBaselineUnverified},
+			wantErr:  true,
+		},
+		{
+			name:     "different token",
+			recovery: Recovery{State: "blocked", SnapshotID: "snapshot-a", RestoreToken: "opaque-token-b", Reason: RecoveryReasonBaselineUnverified},
+			wantErr:  true,
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			journal := openInternalJournal(t)
+			identity := internalIdentity("operation-blocked")
+			if _, created, err := journal.Reserve(identity); err != nil || !created {
+				t.Fatalf("reserve = (%t, %v)", created, err)
+			}
+			if err := journal.MarkPossiblyDispatched(identity.OperationID, identity.Correlation); err != nil {
+				t.Fatal(err)
+			}
+			if err := journal.RegisterSnapshot(identity.OperationID, identity.Correlation, "snapshot-a", "opaque-token-a"); err != nil {
+				t.Fatal(err)
+			}
+			body := json.RawMessage(`{"code":"OFFICEJS_ERROR","message":"baseline unavailable"}`)
+			completion := relay.Completion{Execution: relay.ExecutionFailed, Outcome: relay.MutationUnknown, PayloadDigest: payloadDigest(body)}
+			_, err := journal.Complete(identity.OperationID, identity.Correlation, completion, body, testCase.recovery)
+			if testCase.wantErr {
+				if !errors.Is(err, ErrCompletionConflict) {
+					t.Fatalf("completion error = %v, want conflict", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, err := journal.Status(identity.OperationID)
+			if err != nil || status.Record.Recovery != testCase.recovery {
+				t.Fatalf("blocked status = (%+v, %v)", status.Record.Recovery, err)
+			}
+			encoded, err := json.Marshal(status)
+			if err != nil || protocol.ValidateOperationStatus(encoded) != nil {
+				t.Fatalf("public blocked status = %s, encode=%v validate=%v", encoded, err, protocol.ValidateOperationStatus(encoded))
+			}
+		})
 	}
 }
 

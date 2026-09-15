@@ -21,13 +21,19 @@ type fakeTransportBackend struct {
 	complete   chan fakeCompletion
 	disconnect chan Correlation
 
-	mu           sync.Mutex
-	ackErr       error
-	completeErr  error
-	registration TransportRegistration
-	registerErr  error
-	resumeErr    error
-	registered   []fakeRegistration
+	mu             sync.Mutex
+	ackErr         error
+	completeErr    error
+	registration   TransportRegistration
+	registerErr    error
+	resumeErr      error
+	registered     []fakeRegistration
+	snapshots      []fakeSnapshotRegistration
+	snapshotErr    error
+	baselines      []fakeBaselineRegistration
+	baselineErr    error
+	authorizations []fakeRestoreRegistration
+	restored       []fakeRestoreRegistration
 }
 
 type fakeRegistration struct {
@@ -42,6 +48,47 @@ type fakeCompletion struct {
 	completion  Completion
 	payload     []byte
 	recovery    TransportRecovery
+}
+
+type fakeSnapshotRegistration struct {
+	correlation  Correlation
+	connectionID string
+	snapshotID   string
+	token        string
+}
+
+type fakeBaselineRegistration struct {
+	correlation    Correlation
+	connectionID   string
+	snapshotID     string
+	baselineDigest string
+}
+
+type fakeRestoreRegistration struct {
+	correlation  Correlation
+	connectionID string
+	claims       RestoreTokenClaims
+	token        string
+}
+
+type fakeRestoreTokenIssuer struct {
+	binding SnapshotTokenBinding
+	token   string
+	err     error
+}
+
+type fakeRestoreTokenVerifier struct {
+	claims RestoreTokenClaims
+	err    error
+}
+
+func (verifier *fakeRestoreTokenVerifier) VerifyRestoreToken(string) (RestoreTokenClaims, error) {
+	return verifier.claims, verifier.err
+}
+
+func (issuer *fakeRestoreTokenIssuer) IssueSetRange(binding SnapshotTokenBinding) (string, error) {
+	issuer.binding = binding
+	return issuer.token, issuer.err
 }
 
 func newFakeTransportBackend() *fakeTransportBackend {
@@ -117,6 +164,44 @@ func (backend *fakeTransportBackend) CompleteDelivery(correlation Correlation, c
 	return CompletionApplied, nil
 }
 
+func (backend *fakeTransportBackend) RegisterRecoverySnapshot(correlation Correlation, connectionID, snapshotID, token string) error {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if backend.snapshotErr != nil {
+		return backend.snapshotErr
+	}
+	backend.snapshots = append(backend.snapshots, fakeSnapshotRegistration{
+		correlation: correlation, connectionID: connectionID, snapshotID: snapshotID, token: token,
+	})
+	return nil
+}
+
+func (backend *fakeTransportBackend) RegisterRecoveryBaseline(correlation Correlation, connectionID, snapshotID, baselineDigest string) error {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if backend.baselineErr != nil {
+		return backend.baselineErr
+	}
+	backend.baselines = append(backend.baselines, fakeBaselineRegistration{
+		correlation: correlation, connectionID: connectionID, snapshotID: snapshotID, baselineDigest: baselineDigest,
+	})
+	return nil
+}
+
+func (backend *fakeTransportBackend) AuthorizeRecoveryRestore(correlation Correlation, connectionID string, claims RestoreTokenClaims, token string) error {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	backend.authorizations = append(backend.authorizations, fakeRestoreRegistration{correlation: correlation, connectionID: connectionID, claims: claims, token: token})
+	return nil
+}
+
+func (backend *fakeTransportBackend) MarkRecoveryRestored(correlation Correlation, connectionID string, claims RestoreTokenClaims, token string) error {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	backend.restored = append(backend.restored, fakeRestoreRegistration{correlation: correlation, connectionID: connectionID, claims: claims, token: token})
+	return nil
+}
+
 func (backend *fakeTransportBackend) DisconnectStream(sessionID SessionID, connectionID string) error {
 	backend.disconnect <- Correlation{SessionID: sessionID, DeliveryID: DeliveryID(connectionID)}
 	return nil
@@ -136,6 +221,179 @@ func TestTransportHTTPHandlerRequiresConfiguration(t *testing.T) {
 				t.Fatalf("NewTransportHTTPHandler error = %v, want invalid config", err)
 			}
 		})
+	}
+}
+
+func TestRecoverySnapshotEndpointHashesTransientPayloadAndDurablyRegistersToken(t *testing.T) {
+	backend := newFakeTransportBackend()
+	issuer := &fakeRestoreTokenIssuer{token: "restore-v1.opaque.signature"}
+	handler, err := NewTransportHTTPHandler(TransportHTTPConfig{
+		Backend: backend,
+		BearerValidator: BearerValidatorFunc(func(_ context.Context, token string) bool {
+			return token == "pairing-secret"
+		}),
+		RestoreTokenIssuer: issuer,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `{
+      "version":"1.0.0","id":"request-a","session":"session-a","nonce":"nonce-a",
+      "delivery_id":"delivery-a","operation_id":"operation-a","connection_id":"connection-a",
+      "snapshot_id":"snapshot-a","snapshot":{
+        "version":1,"sheet_id":"sheet-a","address":"B10","row_count":1,"column_count":1,
+        "cells":[[{"kind":"formula","formula":"=A1"}]],"number_formats":[["0.00"]],
+        "footprint":{"contents":true,"number_format":true}
+      }
+    }`
+	request := httptest.NewRequest(http.MethodPost, RecoverySnapshotsPath, strings.NewReader(payload))
+	request.Header.Set("Authorization", "Bearer pairing-secret")
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%q", response.Code, response.Body.String())
+	}
+	backend.mu.Lock()
+	registrations := append([]fakeSnapshotRegistration(nil), backend.snapshots...)
+	backend.mu.Unlock()
+	if len(registrations) != 1 || registrations[0].correlation.OperationID != "operation-a" || registrations[0].connectionID != "connection-a" || registrations[0].snapshotID != "snapshot-a" || registrations[0].token != string(issuer.token) {
+		t.Fatalf("snapshot registrations = %+v", registrations)
+	}
+	if issuer.binding.SessionID != "session-a" || issuer.binding.SourceOperationID != "operation-a" || issuer.binding.SnapshotID != "snapshot-a" || len(issuer.binding.SnapshotDigest) != 64 {
+		t.Fatalf("token binding = %+v", issuer.binding)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["snapshot_digest"] != issuer.binding.SnapshotDigest || result["restore_token"] != string(issuer.token) {
+		t.Fatalf("registration result = %+v", result)
+	}
+}
+
+func TestRecoverySnapshotEndpointRejectsWrongDimensionsBeforeSigning(t *testing.T) {
+	backend := newFakeTransportBackend()
+	issuer := &fakeRestoreTokenIssuer{token: "unused"}
+	handler, err := NewTransportHTTPHandler(TransportHTTPConfig{
+		Backend: backend, BearerValidator: BearerValidatorFunc(func(context.Context, string) bool { return true }), RestoreTokenIssuer: issuer,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"version":"1.0.0","id":"request-a","session":"session-a","nonce":"nonce-a","delivery_id":"delivery-a","operation_id":"operation-a","connection_id":"connection-a","snapshot_id":"snapshot-a","snapshot":{"version":1,"sheet_id":"sheet-a","address":"A1:B1","row_count":1,"column_count":2,"cells":[[{"kind":"blank"}]],"number_formats":[["General","General"]],"footprint":{"contents":true,"number_format":false}}}`
+	request := httptest.NewRequest(http.MethodPost, RecoverySnapshotsPath, strings.NewReader(payload))
+	request.Header.Set("Authorization", "Bearer secret")
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || issuer.binding.SessionID != "" || len(backend.snapshots) != 0 {
+		t.Fatalf("invalid dimensions = status %d binding %+v registrations %+v", response.Code, issuer.binding, backend.snapshots)
+	}
+}
+
+func TestRecoveryBaselineEndpointHashesTransientPayloadAndRegistersReady(t *testing.T) {
+	backend := newFakeTransportBackend()
+	handler := testTransportHandler(t, backend, 8<<20)
+	payload := `{
+      "version":"1.0.0","id":"request-a","session":"session-a","nonce":"nonce-a",
+      "delivery_id":"delivery-a","operation_id":"operation-a","connection_id":"connection-a",
+      "snapshot_id":"snapshot-a","baseline":{
+        "version":1,"sheet_id":"sheet-a","address":"B10","row_count":1,"column_count":1,
+        "cells":[[{"kind":"number","value":42}]],"number_formats":[["0.00"]],
+        "footprint":{"contents":true,"number_format":true}
+      }
+    }`
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, authenticatedJSONRequest(http.MethodPost, RecoveryBaselinesPath, payload))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%q", response.Code, response.Body.String())
+	}
+	backend.mu.Lock()
+	registrations := append([]fakeBaselineRegistration(nil), backend.baselines...)
+	backend.mu.Unlock()
+	if len(registrations) != 1 || registrations[0].correlation.OperationID != "operation-a" || registrations[0].connectionID != "connection-a" || registrations[0].snapshotID != "snapshot-a" || len(registrations[0].baselineDigest) != 64 {
+		t.Fatalf("baseline registrations = %+v", registrations)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["baseline_digest"] != registrations[0].baselineDigest || result["state"] != "ready" || result["snapshot_id"] != "snapshot-a" {
+		t.Fatalf("baseline result = %+v", result)
+	}
+}
+
+func TestRecoveryBaselineEndpointRejectsWrongDimensions(t *testing.T) {
+	backend := newFakeTransportBackend()
+	handler := testTransportHandler(t, backend, 8<<20)
+	payload := `{"version":"1.0.0","id":"request-a","session":"session-a","nonce":"nonce-a","delivery_id":"delivery-a","operation_id":"operation-a","connection_id":"connection-a","snapshot_id":"snapshot-a","baseline":{"version":1,"sheet_id":"sheet-a","address":"A1:B1","row_count":1,"column_count":2,"cells":[[{"kind":"blank"}]],"number_formats":[["General","General"]],"footprint":{"contents":true,"number_format":false}}}`
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, authenticatedJSONRequest(http.MethodPost, RecoveryBaselinesPath, payload))
+	if response.Code != http.StatusBadRequest || len(backend.baselines) != 0 {
+		t.Fatalf("invalid dimensions = status %d registrations %+v", response.Code, backend.baselines)
+	}
+}
+
+func TestRecoveryRestoreEndpointsVerifyAndPreserveExactBinding(t *testing.T) {
+	backend := newFakeTransportBackend()
+	claims := RestoreTokenClaims{
+		SessionID: "session-a", SourceOperationID: "operation-source", OperationKind: "set_range",
+		SnapshotID: "snapshot-a", SnapshotDigest: strings.Repeat("a", 64),
+	}
+	verifier := &fakeRestoreTokenVerifier{claims: claims}
+	handler, err := NewTransportHTTPHandler(TransportHTTPConfig{
+		Backend: backend, BearerValidator: BearerValidatorFunc(func(context.Context, string) bool { return true }), RestoreTokenVerifier: verifier,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorization := `{"version":"1.0.0","id":"request-restore","session":"session-a","nonce":"nonce-restore","delivery_id":"delivery-restore","operation_id":"operation-restore","connection_id":"connection-a","restore_token":"restore-v1.payload.signature"}`
+	authorizationResponse := httptest.NewRecorder()
+	handler.ServeHTTP(authorizationResponse, authenticatedJSONRequest(http.MethodPost, RecoveryRestoreAuthorizationsPath, authorization))
+	if authorizationResponse.Code != http.StatusOK {
+		t.Fatalf("authorization status = %d body=%q", authorizationResponse.Code, authorizationResponse.Body.String())
+	}
+	if len(backend.authorizations) != 1 || backend.authorizations[0].claims != claims || backend.authorizations[0].correlation.OperationID != "operation-restore" || backend.authorizations[0].token != "restore-v1.payload.signature" {
+		t.Fatalf("authorizations = %+v", backend.authorizations)
+	}
+	var authorizationResult map[string]any
+	if err := json.Unmarshal(authorizationResponse.Body.Bytes(), &authorizationResult); err != nil {
+		t.Fatal(err)
+	}
+	if authorizationResult["source_operation_id"] != claims.SourceOperationID || authorizationResult["snapshot_id"] != claims.SnapshotID || authorizationResult["snapshot_digest"] != claims.SnapshotDigest {
+		t.Fatalf("authorization result = %+v", authorizationResult)
+	}
+
+	restored := `{"version":"1.0.0","id":"request-restore","session":"session-a","nonce":"nonce-restore","delivery_id":"delivery-restore","operation_id":"operation-restore","connection_id":"connection-a","source_operation_id":"operation-source","snapshot_id":"snapshot-a","restore_token":"restore-v1.payload.signature"}`
+	restoredResponse := httptest.NewRecorder()
+	handler.ServeHTTP(restoredResponse, authenticatedJSONRequest(http.MethodPost, RecoveryRestoredPath, restored))
+	if restoredResponse.Code != http.StatusOK || len(backend.restored) != 1 || backend.restored[0].claims != claims {
+		t.Fatalf("restored response = %d %q registrations=%+v", restoredResponse.Code, restoredResponse.Body.String(), backend.restored)
+	}
+
+	mismatch := strings.Replace(restored, `"snapshot_id":"snapshot-a"`, `"snapshot_id":"snapshot-other"`, 1)
+	mismatchResponse := httptest.NewRecorder()
+	handler.ServeHTTP(mismatchResponse, authenticatedJSONRequest(http.MethodPost, RecoveryRestoredPath, mismatch))
+	if mismatchResponse.Code != http.StatusConflict || len(backend.restored) != 1 {
+		t.Fatalf("mismatch response = %d registrations=%+v", mismatchResponse.Code, backend.restored)
+	}
+}
+
+func TestRecoveryRestoreAuthorizationDistinguishesUnavailableKey(t *testing.T) {
+	backend := newFakeTransportBackend()
+	verifier := &fakeRestoreTokenVerifier{err: ErrRestoreKeyUnavailable}
+	handler, err := NewTransportHTTPHandler(TransportHTTPConfig{
+		Backend: backend, BearerValidator: BearerValidatorFunc(func(context.Context, string) bool { return true }), RestoreTokenVerifier: verifier,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"version":"1.0.0","id":"request-restore","session":"session-a","nonce":"nonce-restore","delivery_id":"delivery-restore","operation_id":"operation-restore","connection_id":"connection-a","restore_token":"restore-v1.payload.signature"}`
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, authenticatedJSONRequest(http.MethodPost, RecoveryRestoreAuthorizationsPath, payload))
+	if response.Code != http.StatusServiceUnavailable || len(backend.authorizations) != 0 {
+		t.Fatalf("key unavailable response = %d authorizations=%+v", response.Code, backend.authorizations)
 	}
 }
 

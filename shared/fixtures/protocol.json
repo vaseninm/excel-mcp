@@ -584,6 +584,44 @@
     }
   },
   {
+    "name": "null formula slot requires value path",
+    "schema": "tool_set_range",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "sheet": "Data",
+      "range": "A1:B1",
+      "formulas": [
+        [
+          "=1+1",
+          null
+        ]
+      ]
+    }
+  },
+  {
+    "name": "null formula slot uses supplied value path",
+    "schema": "tool_set_range",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "sheet": "Data",
+      "range": "A1:B1",
+      "values": [
+        [
+          0,
+          "=literal"
+        ]
+      ],
+      "formulas": [
+        [
+          "=1+1",
+          null
+        ]
+      ]
+    }
+  },
+  {
     "name": "matrix required",
     "schema": "tool_set_range",
     "valid": false,
@@ -1965,13 +2003,13 @@
     }
   },
   {
-    "name": "range first page",
+    "name": "range first page accepts macOS braced GUID sheet ID",
     "schema": "range_page",
     "valid": true,
     "data": {
       "session": "session-a",
       "sheet": "Data",
-      "sheet_id": "sheet-a",
+      "sheet_id": "{D4B799D5-08D9-4FF5-981F-6E8490596B84}",
       "address": "A1:B1",
       "original_range": "A1:B2",
       "include": [

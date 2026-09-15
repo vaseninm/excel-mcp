@@ -73,6 +73,25 @@ func (connection *ClientConnection) SwitchWorkbookHandler() mcp.ToolHandler {
 	}
 }
 
+// OperationStatusHandler reads the durable relay journal without resolving or
+// contacting a workbook session.
+func (connection *ClientConnection) OperationStatusHandler() mcp.ToolHandler {
+	return func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if request == nil || request.Params == nil {
+			return nil, errors.New("operation status: missing MCP request parameters")
+		}
+		operationID := argumentOperationID(request.Params.Arguments)
+		if !mcpWireIdentifier(operationID) {
+			return mcpToolError("OPERATION_NOT_FOUND", "a valid operation_id is required"), nil
+		}
+		client, result := connection.registeredClient(ctx)
+		if result != nil {
+			return result, nil
+		}
+		return client.OperationStatus(ctx, relay.OperationID(operationID))
+	}
+}
+
 // Handler resolves one Add-in tool target from an explicit override or the
 // connection-local selection, then fixes that target before any network wait.
 func (connection *ClientConnection) Handler(tool string) (mcp.ToolHandler, error) {

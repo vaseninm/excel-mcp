@@ -16,6 +16,14 @@ tsconfig.app.json maps to addin/tsconfig.json; the other files retain their
 names under addin/. The scaffold uses new project identity and taskpane UI
 and does not include the donor's chat/provider runtime or icons.
 
+The initial Excel execution foundation also adapts
+src/lib/adapters/officeWorkbook.ts, src/lib/adapters/types.ts,
+src/lib/types/workbook.ts and src/lib/excel/a1.ts into
+addin/src/excel/office-workbook-adapter.ts, types.ts and a1.ts. The adapted
+code adds real Excel grid validation, absolute-A1 handling, matrix writes,
+mixed value/formula routing and literal-text protection. It does not include
+the donor's executeOfficeJs/new Function path.
+
 No LICENSE, COPYING or NOTICE file was found in the inspected upstream
 revision. The project owner reported that they contacted the author and that
 the author agreed to copying the needed parts. This is a record of that

@@ -318,6 +318,45 @@ func (client *RelayClient) ValidateSession(ctx context.Context, session relay.Se
 	}, nil
 }
 
+// OperationStatus reads a durable mutation status without contacting Excel.
+func (client *RelayClient) OperationStatus(ctx context.Context, operationID relay.OperationID) (*mcp.CallToolResult, error) {
+	if client == nil || !mcpWireIdentifier(string(operationID)) {
+		return mcpToolError("OPERATION_NOT_FOUND", "a valid operation_id is required"), nil
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, client.endpoint+relay.OperationsPath+"/"+url.PathEscape(string(operationID)), nil)
+	if err != nil {
+		return nil, fmt.Errorf("create relay operation status request: %w", err)
+	}
+	client.authorizer.Authorize(request)
+	request.Header.Set("Accept", "application/json")
+	response, err := client.httpClient.Do(request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return mcpToolError("WORKBOOK_NOT_CONNECTED", "the local Excel relay is unavailable"), nil
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return mcpToolError("OPERATION_NOT_FOUND", "the operation is not present in the durable journal; this is not proof that it never executed"), nil
+	}
+	if response.StatusCode != http.StatusOK {
+		return relayHTTPError(response.StatusCode), nil
+	}
+	body, err := readBoundedResponse(response.Body, client.maxResponseBytes)
+	if err != nil || protocol.ValidateOperationStatus(body) != nil {
+		return mcpToolError("OFFICEJS_ERROR", "the local Excel relay returned an invalid operation status"), nil
+	}
+	canonical, structured, err := decodeStructuredObject(body)
+	if err != nil {
+		return mcpToolError("OFFICEJS_ERROR", "the local Excel relay returned an invalid operation status"), nil
+	}
+	return &mcp.CallToolResult{
+		Content:           []mcp.Content{&mcp.TextContent{Text: string(canonical)}},
+		StructuredContent: structured,
+	}, nil
+}
+
 func validateRelayControlSession(session relay.ControlSession) error {
 	if !mcpWireIdentifier(string(session.Session)) || strings.TrimSpace(session.Name) == "" || strings.TrimSpace(session.ActiveSheet) == "" {
 		return errors.New("invalid workbook session")

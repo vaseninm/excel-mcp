@@ -1,0 +1,662 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { loadBridgeModule } from "./helpers/load-module.mjs";
+
+const {
+  A1AddressError,
+  columnLabelToNumber,
+  columnNumberToLabel,
+  expandRange,
+  getCellAddress,
+  parseCellAddress,
+  parseRangeAddress,
+} = await loadBridgeModule("src/excel/a1.ts");
+const { ExcelAdapterCapabilityError, ExcelAdapterInputError, OfficeWorkbookAdapter } =
+  await loadBridgeModule("src/excel/office-workbook-adapter.ts");
+
+test("A1 helpers accept absolute markers and canonicalize reversed rectangles", () => {
+  assert.deepEqual(parseCellAddress("$xFd$1048576"), {
+    row: 1_048_576,
+    column: 16_384,
+    rowAbsolute: true,
+    columnAbsolute: true,
+  });
+  assert.deepEqual(parseRangeAddress("$B$3:a$1"), {
+    startRow: 1,
+    endRow: 3,
+    startColumn: 1,
+    endColumn: 2,
+    rowCount: 3,
+    columnCount: 2,
+    address: "A1:B3",
+  });
+  assert.equal(columnLabelToNumber("AA"), 27);
+  assert.equal(columnNumberToLabel(16_384), "XFD");
+  assert.equal(getCellAddress(10, 2), "B10");
+  assert.deepEqual(expandRange("B2:A1"), ["A1", "B1", "A2", "B2"]);
+});
+
+test("A1 helpers reject qualified, unbounded and out-of-grid addresses", () => {
+  for (const address of ["Sheet1!A1", " A1", "A1 ", "A:A", "1:1", "XFE1", "A1048577"])
+    assert.throws(() => parseRangeAddress(address), A1AddressError, address);
+  for (const column of [0, 16_385, 1.5])
+    assert.throws(() => columnNumberToLabel(column), A1AddressError, String(column));
+});
+
+function fakeExcel() {
+  const state = {
+    runs: 0,
+    syncs: 0,
+    sheets: [],
+    ranges: [],
+    operations: [],
+  };
+  const range = {
+    set values(value) {
+      state.operations.push({ kind: "values", value: structuredClone(value) });
+    },
+    set formulas(value) {
+      state.operations.push({ kind: "formulas", value: structuredClone(value) });
+    },
+    set numberFormat(value) {
+      state.operations.push({ kind: "number-format", value: structuredClone(value) });
+    },
+    getCell(row, column) {
+      return {
+        set formulas(value) {
+          state.operations.push({
+            kind: "cell-formula",
+            row,
+            column,
+            value: structuredClone(value),
+          });
+        },
+      };
+    },
+  };
+  const context = {
+    workbook: {
+      worksheets: {
+        getItem(name) {
+          state.sheets.push(name);
+          return {
+            getRange(address) {
+              state.ranges.push(address);
+              return range;
+            },
+          };
+        },
+      },
+    },
+    async sync() {
+      state.syncs += 1;
+    },
+  };
+  const run = async (batch) => {
+    state.runs += 1;
+    return batch(context);
+  };
+  return { run, state };
+}
+
+test("setRange keeps formula-like values on the values path and escapes Excel coercion", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const values = [
+    ["=text", "+caption"],
+    ["-identifier", 7],
+  ];
+  const result = await adapter.setRange({ sheet: "Data", range: "$B$2:A1", values });
+
+  assert.deepEqual(
+    values,
+    [
+      ["=text", "+caption"],
+      ["-identifier", 7],
+    ],
+    "caller input stays immutable",
+  );
+  assert.deepEqual(excel.state.operations, [
+    {
+      kind: "values",
+      value: [
+        ["'=text", "'+caption"],
+        ["'-identifier", 7],
+      ],
+    },
+  ]);
+  assert.deepEqual(result, {
+    sheet: "Data",
+    address: "A1:B2",
+    rowCount: 2,
+    columnCount: 2,
+    valueCells: 4,
+    formulaCells: 0,
+    numberFormatCells: 0,
+  });
+  assert.equal(excel.state.runs, 1);
+  assert.equal(excel.state.syncs, 1);
+});
+
+test("setRange writes formulas only through the native formulas API", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  await adapter.setRange({
+    sheet: "Data",
+    range: "A1:B1",
+    formulas: [["=SUM(A2:A9)", "=$A$1"]],
+  });
+  assert.deepEqual(excel.state.operations, [
+    { kind: "formulas", value: [["=SUM(A2:A9)", "=$A$1"]] },
+  ]);
+});
+
+test("setRange applies a rectangular number format matrix in the same batch", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.setRange({
+    sheet: "Data",
+    range: "A1:B1",
+    values: [[1, 2]],
+    numberFormats: [["0.00", "0%"]],
+  });
+  assert.deepEqual(excel.state.operations, [
+    { kind: "values", value: [[1, 2]] },
+    { kind: "number-format", value: [["0.00", "0%"]] },
+  ]);
+  assert.equal(result.numberFormatCells, 2);
+});
+
+test("setRange preserves leading apostrophes instead of losing Excel text-prefixes", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  await adapter.setRange({
+    sheet: "Data",
+    range: "A1:C1",
+    values: [["'foo", "'=foo", "''foo"]],
+  });
+  assert.deepEqual(excel.state.operations, [
+    { kind: "values", value: [["''foo", "''=foo", "'''foo"]] },
+  ]);
+});
+
+test("setRange combines values and sparse formulas without formula-as-value", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.setRange({
+    sheet: "Data",
+    range: "A1:B2",
+    values: [
+      ["heading", "placeholder"],
+      [3, "=literal"],
+    ],
+    formulas: [
+      [null, "=A2"],
+      ["=1+2", null],
+    ],
+  });
+  assert.deepEqual(excel.state.operations, [
+    {
+      kind: "values",
+      value: [
+        ["heading", "placeholder"],
+        [3, "'=literal"],
+      ],
+    },
+    { kind: "cell-formula", row: 0, column: 1, value: [["=A2"]] },
+    { kind: "cell-formula", row: 1, column: 0, value: [["=1+2"]] },
+  ]);
+  assert.equal(result.valueCells, 2);
+  assert.equal(result.formulaCells, 2);
+  assert.equal(excel.state.runs, 1);
+  assert.equal(excel.state.syncs, 1);
+});
+
+test("setRange rejects ambiguous null formulas and invalid matrices before Excel.run", async () => {
+  const cases = [
+    { sheet: "Data", range: "A1", formulas: [[null]] },
+    { sheet: "Data", range: "A1:B2", values: [[1, 2]] },
+    { sheet: "Data", range: "A1:B2", values: [[1], [2, 3]] },
+    { sheet: "Data", range: "A1", formulas: [["SUM(A1)"]] },
+    { sheet: "Data", range: "A1", values: [[Number.NaN]] },
+    { sheet: "Data", range: "A1:B1", values: [[1, 2]], numberFormats: [["0.00"]] },
+    { sheet: "Data", range: "A1", values: [[1]], numberFormats: [[7]] },
+  ];
+  for (const input of cases) {
+    const excel = fakeExcel();
+    const adapter = new OfficeWorkbookAdapter(excel.run);
+    await assert.rejects(() => adapter.setRange(input), ExcelAdapterInputError);
+    assert.equal(excel.state.runs, 0, JSON.stringify(input));
+  }
+});
+
+function fakeReadExcel() {
+  const state = {
+    runs: 0,
+    syncs: 0,
+    selectedCalls: 0,
+    rangeCalls: [],
+    supportsFormulaMask: true,
+    selected: {
+      address: "'Data Sheet'!B2:C3",
+      rowIndex: 1,
+      columnIndex: 1,
+      rowCount: 2,
+      columnCount: 2,
+      values: [
+        [10, 20],
+        ["=text", true],
+      ],
+      formulas: [
+        [10, "=A1"],
+        ["=text", "=1=1"],
+      ],
+      numberFormat: [
+        ["0", "0.00"],
+        ["General", "General"],
+      ],
+      format: {
+        horizontalAlignment: "Center",
+        verticalAlignment: "Bottom",
+        wrapText: true,
+        font: {
+          name: "Aptos",
+          size: 11,
+          bold: true,
+          italic: false,
+          underline: "None",
+          color: "#112233",
+        },
+        fill: { color: "#DDEEFF" },
+      },
+      formulaAreas: [{ rowIndex: 1, columnIndex: 2, rowCount: 2, columnCount: 1 }],
+    },
+    range: {
+      address: "'Data Sheet'!A1:B2",
+      rowIndex: 0,
+      columnIndex: 0,
+      rowCount: 2,
+      columnCount: 2,
+      values: [
+        [1, 2],
+        [3, "=literal"],
+      ],
+      formulas: [
+        [1, "=A1+1"],
+        ["=SUM(A1:B1)", "=literal"],
+      ],
+      numberFormat: [
+        ["0", "0.00"],
+        ["0", "General"],
+      ],
+      format: {
+        horizontalAlignment: "Right",
+        verticalAlignment: "Center",
+        wrapText: null,
+        font: {
+          name: null,
+          size: 11,
+          bold: null,
+          italic: false,
+          underline: "None",
+          color: null,
+        },
+        fill: { color: null },
+      },
+      formulaAreas: [
+        { rowIndex: 0, columnIndex: 1, rowCount: 1, columnCount: 1 },
+        { rowIndex: 1, columnIndex: 0, rowCount: 1, columnCount: 1 },
+      ],
+    },
+  };
+  const loadable = (value) => ({ ...value, load() {} });
+  const collection = (items) => ({ items: items.map(loadable), load() {} });
+  const sheets = [
+    loadable({
+      id: "sheet-data",
+      name: "Data Sheet",
+      position: 0,
+      visibility: "Visible",
+      tables: collection([{ id: "table-sales", name: "Sales" }]),
+      charts: collection([
+        { id: "chart-sales", name: "Sales chart", chartType: "ColumnClustered" },
+      ]),
+      pivotTables: collection([{ id: "pivot-sales", name: "Sales pivot" }]),
+      names: collection([
+        { name: "LocalInput", scope: "Worksheet", type: "Range" },
+        { name: "LocalConstant", scope: "Worksheet", type: "Double" },
+      ]),
+      getUsedRangeOrNullObject() {
+        return loadable({
+          isNullObject: false,
+          address: "'Data Sheet'!A1:C8",
+          rowCount: 8,
+          columnCount: 3,
+        });
+      },
+    }),
+    loadable({
+      id: "sheet-empty",
+      name: "Empty",
+      position: 1,
+      visibility: "Hidden",
+      tables: collection([]),
+      charts: collection([]),
+      pivotTables: collection([]),
+      names: collection([]),
+      getUsedRangeOrNullObject() {
+        return loadable({ isNullObject: true });
+      },
+    }),
+  ];
+  const readableRange = (source, worksheet) => {
+    const data = structuredClone(source);
+    const readableFormat = (format) =>
+      loadable({
+        ...format,
+        font: loadable(format.font),
+        fill: loadable(format.fill),
+      });
+    const range = loadable({
+      ...data,
+      worksheet,
+      format: readableFormat(data.format),
+      getCell(row, column) {
+        return { format: readableFormat(data.cellFormats?.[row]?.[column] ?? data.format) };
+      },
+    });
+    if (state.supportsFormulaMask) {
+      range.getSpecialCellsOrNullObject = () =>
+        loadable({
+          isNullObject: data.formulaAreas.length === 0,
+          areas: {
+            items: data.formulaAreas.map((area) => loadable(area)),
+            load() {},
+          },
+        });
+    }
+    return range;
+  };
+  for (const sheet of sheets) {
+    sheet.getRange = (address) => {
+      state.rangeCalls.push([sheet.name, address]);
+      return readableRange(state.range, sheet);
+    };
+  }
+  const run = async (batch) => {
+    state.runs += 1;
+    const workbook = loadable({
+      name: "Budget.xlsx",
+      worksheets: {
+        items: sheets,
+        load() {},
+        getActiveWorksheet() {
+          return sheets[0];
+        },
+        getItem(name) {
+          return sheets.find((sheet) => sheet.name === name) ?? sheets[0];
+        },
+      },
+      names: collection([
+        { name: "RevenueInput", scope: "Workbook", type: "Range" },
+        { name: "TaxRate", scope: "Workbook", type: "Double" },
+      ]),
+      getSelectedRange() {
+        state.selectedCalls += 1;
+        return readableRange(state.selected, sheets[0]);
+      },
+    });
+    return batch({
+      workbook,
+      async sync() {
+        state.syncs += 1;
+      },
+    });
+  };
+  return { run, state };
+}
+
+test("getWorkbookContext returns compact sheet metadata and used ranges", async () => {
+  const excel = fakeReadExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.getWorkbookContext({
+    includeSelection: true,
+    includeObjects: false,
+  });
+
+  assert.deepEqual(result, {
+    workbook: "Budget.xlsx",
+    activeSheet: "Data Sheet",
+    selection: { sheet: "Data Sheet", address: "B2:C3" },
+    sheets: [
+      {
+        id: "sheet-data",
+        name: "Data Sheet",
+        position: 0,
+        visibility: "Visible",
+        usedRange: { address: "A1:C8", rowCount: 8, columnCount: 3 },
+      },
+      {
+        id: "sheet-empty",
+        name: "Empty",
+        position: 1,
+        visibility: "Hidden",
+        usedRange: null,
+      },
+    ],
+  });
+  assert.equal(excel.state.runs, 1);
+  assert.equal(excel.state.syncs, 2, "sheet items and their used ranges need two batches");
+});
+
+test("getWorkbookContext can omit selection without touching the selection API", async () => {
+  const excel = fakeReadExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.getWorkbookContext({
+    includeSelection: false,
+    includeObjects: false,
+  });
+  assert.equal("selection" in result, false);
+  assert.equal("tables" in result, false);
+  assert.equal(excel.state.selectedCalls, 0);
+});
+
+test("getWorkbookContext optionally returns compact object identities without cell data", async () => {
+  const excel = fakeReadExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.getWorkbookContext({
+    includeSelection: false,
+    includeObjects: true,
+  });
+
+  assert.deepEqual(result.tables, [{ id: "table-sales", name: "Sales", sheet: "Data Sheet" }]);
+  assert.deepEqual(result.charts, [
+    {
+      id: "chart-sales",
+      name: "Sales chart",
+      sheet: "Data Sheet",
+      type: "ColumnClustered",
+    },
+  ]);
+  assert.deepEqual(result.pivotTables, [
+    { id: "pivot-sales", name: "Sales pivot", sheet: "Data Sheet" },
+  ]);
+  assert.deepEqual(result.namedRanges, [
+    { name: "RevenueInput", scope: "Workbook" },
+    { name: "LocalInput", scope: "Worksheet", sheet: "Data Sheet" },
+  ]);
+  assert.equal(JSON.stringify(result).includes("LocalConstant"), false);
+  assert.equal(JSON.stringify(result).includes("TaxRate"), false);
+  assert.equal(excel.state.syncs, 2, "object metadata shares the used-range metadata batch");
+});
+
+test("getSelection reads live state every time and separates formulas from constants", async () => {
+  const excel = fakeReadExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const first = await adapter.getSelection();
+  excel.state.selected = {
+    address: "'Data Sheet'!D4",
+    rowIndex: 3,
+    columnIndex: 3,
+    rowCount: 1,
+    columnCount: 1,
+    values: [[42]],
+    formulas: [["=SUM(A1:A3)"]],
+    numberFormat: [["0"]],
+    format: {
+      horizontalAlignment: "General",
+      verticalAlignment: "Top",
+      wrapText: false,
+      font: {
+        name: "Aptos",
+        size: 11,
+        bold: false,
+        italic: true,
+        underline: "Single",
+        color: "#445566",
+      },
+      fill: { color: null },
+    },
+    formulaAreas: [{ rowIndex: 3, columnIndex: 3, rowCount: 1, columnCount: 1 }],
+  };
+  const second = await adapter.getSelection();
+
+  assert.deepEqual(first.formulas, [
+    [null, "=A1"],
+    [null, "=1=1"],
+  ]);
+  assert.deepEqual(first.numberFormats, [
+    ["0", "0.00"],
+    ["General", "General"],
+  ]);
+  assert.deepEqual(first.formatting, {
+    font: {
+      name: "Aptos",
+      size: 11,
+      bold: true,
+      italic: false,
+      underline: "None",
+      color: "#112233",
+    },
+    fill: { color: "#DDEEFF" },
+    horizontalAlignment: "Center",
+    verticalAlignment: "Bottom",
+    wrapText: true,
+  });
+  assert.deepEqual(second, {
+    workbook: "Budget.xlsx",
+    sheet: "Data Sheet",
+    address: "D4",
+    rowCount: 1,
+    columnCount: 1,
+    values: [[42]],
+    formulas: [["=SUM(A1:A3)"]],
+    numberFormats: [["0"]],
+    formatting: {
+      font: {
+        name: "Aptos",
+        size: 11,
+        bold: false,
+        italic: true,
+        underline: "Single",
+        color: "#445566",
+      },
+      fill: { color: null },
+      horizontalAlignment: "General",
+      verticalAlignment: "Top",
+      wrapText: false,
+    },
+  });
+  assert.equal(excel.state.selectedCalls, 2);
+  assert.equal(excel.state.runs, 2);
+  assert.equal(excel.state.syncs, 4);
+});
+
+test("getSelection fails explicitly when an exact formula mask is unavailable", async () => {
+  const excel = fakeReadExcel();
+  excel.state.supportsFormulaMask = false;
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  await assert.rejects(() => adapter.getSelection(), ExcelAdapterCapabilityError);
+  assert.equal(excel.state.syncs, 0);
+});
+
+test("getRange returns only requested rectangular categories with exact formulas", async () => {
+  const excel = fakeReadExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.getRange({
+    sheet: "Data Sheet",
+    range: "B2:A1",
+    include: ["values", "formulas", "number_formats", "formatting"],
+  });
+
+  assert.deepEqual(excel.state.rangeCalls, [["Data Sheet", "A1:B2"]]);
+  assert.deepEqual(result, {
+    workbook: "Budget.xlsx",
+    sheet: "Data Sheet",
+    sheetId: "sheet-data",
+    address: "A1:B2",
+    rowCount: 2,
+    columnCount: 2,
+    include: ["values", "formulas", "number_formats", "formatting"],
+    values: [
+      [1, 2],
+      [3, "=literal"],
+    ],
+    formulas: [
+      [null, "=A1+1"],
+      ["=SUM(A1:B1)", null],
+    ],
+    numberFormats: [
+      ["0", "0.00"],
+      ["0", "General"],
+    ],
+    formatting: Array.from({ length: 2 }, () =>
+      Array.from({ length: 2 }, () => ({
+        font: {
+          name: null,
+          size: 11,
+          bold: null,
+          italic: false,
+          underline: "None",
+          color: null,
+        },
+        fill: { color: null },
+        horizontalAlignment: "Right",
+        verticalAlignment: "Center",
+        wrapText: null,
+      })),
+    ),
+  });
+});
+
+test("getRange values-only does not require the formula-mask API or leak other fields", async () => {
+  const excel = fakeReadExcel();
+  excel.state.supportsFormulaMask = false;
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.getRange({
+    sheet: "Data Sheet",
+    range: "A1:B2",
+    include: ["values"],
+  });
+
+  assert.deepEqual(result.values, [
+    [1, 2],
+    [3, "=literal"],
+  ]);
+  assert.equal("formulas" in result, false);
+  assert.equal("numberFormats" in result, false);
+  assert.equal("formatting" in result, false);
+  assert.equal(excel.state.syncs, 1);
+});
+
+test("getRange rejects invalid or qualified A1 input before Excel.run", async () => {
+  for (const range of ["A:A", "Other!A1", "XFE1"]) {
+    const excel = fakeReadExcel();
+    const adapter = new OfficeWorkbookAdapter(excel.run);
+    await assert.rejects(
+      () => adapter.getRange({ sheet: "Data Sheet", range, include: ["values"] }),
+      (error) => error?.name === "A1AddressError",
+    );
+    assert.equal(excel.state.runs, 0, range);
+  }
+});

@@ -16,6 +16,8 @@ import (
 
 	"excel-mcp/internal/auth"
 	"excel-mcp/internal/operations"
+	"excel-mcp/internal/pagination"
+	"excel-mcp/internal/recovery"
 	"excel-mcp/internal/relay"
 	"excel-mcp/internal/sessions"
 )
@@ -38,6 +40,8 @@ type ServeConfig struct {
 	RegistryCleanupInterval time.Duration
 	JournalCleanupInterval  time.Duration
 	CommandTimeout          time.Duration
+	RangeMaxCells           int
+	RangeMaxBytes           int
 }
 
 type ServeRuntime struct {
@@ -46,6 +50,7 @@ type ServeRuntime struct {
 	server                  *relay.HTTPServer
 	registry                *sessions.Registry
 	journal                 *operations.Journal
+	keyring                 *auth.Keyring
 	lock                    *serveLock
 	pairingSource           auth.PairingSource
 	registryCleanupInterval time.Duration
@@ -62,7 +67,7 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 	if config.Address == "" {
 		config.Address = DefaultServeAddress
 	}
-	if config.RegistryCleanupInterval < 0 || config.JournalCleanupInterval < 0 || config.CommandTimeout < 0 {
+	if config.RegistryCleanupInterval < 0 || config.JournalCleanupInterval < 0 || config.CommandTimeout < 0 || config.RangeMaxCells < 0 || config.RangeMaxBytes < 0 {
 		return nil, errors.New("serve intervals and timeout cannot be negative")
 	}
 	if config.RegistryCleanupInterval == 0 {
@@ -74,6 +79,9 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 	assets, err := newAssetHandler(config.Assets)
 	if err != nil {
 		return nil, err
+	}
+	if config.TLSConfig == nil || (len(config.TLSConfig.Certificates) == 0 && config.TLSConfig.GetCertificate == nil && config.TLSConfig.GetConfigForClient == nil) {
+		return nil, relay.ErrTLSRequired
 	}
 	lock, err := acquireServeLock(config.StateDirectory)
 	if err != nil {
@@ -109,10 +117,27 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 			_ = registry.Close()
 		}
 	}()
+	keyring, err := auth.OpenKeyring(auth.KeyringConfig{
+		Directory: filepath.Join(config.StateDirectory, "recovery"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open restore signing keyring: %w", err)
+	}
+	defer func() {
+		if returnErr != nil {
+			keyring.Close()
+		}
+	}()
+	issuer, err := recovery.NewIssuer(keyring)
+	if err != nil {
+		return nil, fmt.Errorf("create restore token issuer: %w", err)
+	}
 
 	transport, err := relay.NewTransportHTTPHandler(relay.TransportHTTPConfig{
-		Backend:         sessions.TransportBackend{Registry: registry},
-		BearerValidator: pairing,
+		Backend:              sessions.TransportBackend{Registry: registry},
+		BearerValidator:      pairing,
+		RestoreTokenIssuer:   restoreTokenIssuer{issuer: issuer},
+		RestoreTokenVerifier: restoreTokenVerifier{issuer: issuer},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create Add-in transport: %w", err)
@@ -124,14 +149,29 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("create MCP control transport: %w", err)
 	}
+	rangeCursors, err := relay.NewRangeCursorHTTPHandler(relay.RangeCursorHTTPConfig{
+		Backend: pagination.NewStore(nil), BearerValidator: pairing,
+		MaxCells: config.RangeMaxCells, MaxBytes: config.RangeMaxBytes,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create range cursor transport: %w", err)
+	}
 	router := http.NewServeMux()
 	router.Handle(relay.EventsPath, transport)
 	router.Handle(relay.AcknowledgementsPath, transport)
 	router.Handle(relay.ResultsPath, transport)
+	router.Handle(relay.RegistrationsPath, transport)
+	router.Handle(relay.RecoverySnapshotsPath, transport)
+	router.Handle(relay.RecoveryBaselinesPath, transport)
+	router.Handle(relay.RecoveryRestoreAuthorizationsPath, transport)
+	router.Handle(relay.RecoveryRestoredPath, transport)
 	router.Handle(relay.SessionsPath, control)
 	router.Handle(relay.SessionsPath+"/", control)
+	router.Handle(relay.OperationsPath+"/", control)
 	router.Handle(relay.ClientsPath, control)
 	router.Handle(relay.CommandsPath, control)
+	router.Handle(relay.RangeCursorsPath, rangeCursors)
+	router.Handle(relay.RangeCursorsPath+"/", rangeCursors)
 	router.Handle("/", assets)
 	server, err := relay.NewHTTPServer(relay.HTTPServerConfig{
 		Address:                 config.Address,
@@ -148,11 +188,47 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 		server:                  server,
 		registry:                registry,
 		journal:                 journal,
+		keyring:                 keyring,
 		lock:                    lock,
 		pairingSource:           pairing.Source(),
 		registryCleanupInterval: config.RegistryCleanupInterval,
 		journalCleanupInterval:  config.JournalCleanupInterval,
 	}, nil
+}
+
+type restoreTokenIssuer struct {
+	issuer *recovery.Issuer
+}
+
+type restoreTokenVerifier struct {
+	issuer *recovery.Issuer
+}
+
+func (adapter restoreTokenVerifier) VerifyRestoreToken(token string) (relay.RestoreTokenClaims, error) {
+	claims, err := adapter.issuer.Verify(recovery.Token(token))
+	if err != nil {
+		if errors.Is(err, auth.ErrSigningKeyUnavailable) {
+			return relay.RestoreTokenClaims{}, fmt.Errorf("%w: %v", relay.ErrRestoreKeyUnavailable, err)
+		}
+		return relay.RestoreTokenClaims{}, fmt.Errorf("%w: %v", relay.ErrRestoreTokenInvalid, err)
+	}
+	return relay.RestoreTokenClaims{
+		SessionID:         claims.SessionID,
+		SourceOperationID: claims.SourceOperationID,
+		OperationKind:     claims.OperationKind,
+		SnapshotID:        claims.SnapshotID,
+		SnapshotDigest:    claims.SnapshotDigest,
+	}, nil
+}
+
+func (adapter restoreTokenIssuer) IssueSetRange(binding relay.SnapshotTokenBinding) (string, error) {
+	token, _, err := adapter.issuer.IssueSetRange(recovery.SnapshotBinding{
+		SessionID:         binding.SessionID,
+		SourceOperationID: binding.SourceOperationID,
+		SnapshotID:        binding.SnapshotID,
+		SnapshotDigest:    binding.SnapshotDigest,
+	})
+	return string(token), err
 }
 
 func (runtime *ServeRuntime) Start() error {
@@ -166,6 +242,7 @@ func (runtime *ServeRuntime) Start() error {
 	}
 	if err := runtime.server.Start(); err != nil {
 		_ = runtime.registry.Close()
+		runtime.keyring.Close()
 		_ = runtime.lock.Close()
 		runtime.stopped = true
 		return err
@@ -252,8 +329,10 @@ func (runtime *ServeRuntime) Shutdown(ctx context.Context) error {
 	if !runtime.started {
 		runtime.stopped = true
 		registry := runtime.registry
+		keyring := runtime.keyring
 		lock := runtime.lock
 		runtime.mu.Unlock()
+		keyring.Close()
 		return errors.Join(registry.Close(), lock.Close())
 	}
 	cancel := runtime.cancelMaintenance
@@ -266,6 +345,7 @@ func (runtime *ServeRuntime) Shutdown(ctx context.Context) error {
 	maintenanceErr := runtime.maintenanceErr
 	runtime.mu.Unlock()
 	registryErr := runtime.registry.Close()
+	runtime.keyring.Close()
 	serverErr := runtime.server.Shutdown(ctx)
 	if serverErr != nil {
 		serverErr = errors.Join(serverErr, runtime.server.Close())

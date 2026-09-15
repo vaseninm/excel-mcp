@@ -65,6 +65,24 @@ func (backend ControlBackend) ValidateSession(ctx context.Context, sessionID rel
 	return relay.ControlSession{}, relay.ErrTransportNotFound
 }
 
+func (backend ControlBackend) OperationStatus(ctx context.Context, operationID relay.OperationID) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if backend.Registry == nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	status, err := backend.Registry.OperationStatus(operationID)
+	if err != nil {
+		return nil, mapTransportError(err)
+	}
+	payload, err := json.Marshal(status)
+	if err != nil || protocol.ValidateOperationStatus(payload) != nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	return payload, nil
+}
+
 func (backend ControlBackend) SubmitCommand(ctx context.Context, submission relay.CommandSubmission) ([]byte, error) {
 	if backend.Registry == nil {
 		return nil, relay.ErrTransportUnavailable
@@ -104,7 +122,7 @@ func (backend ControlBackend) SubmitCommand(ctx context.Context, submission rela
 	if err != nil {
 		var known *OperationKnownError
 		if errors.As(err, &known) && known.Status.ResultAvailable {
-			return append([]byte(nil), known.Status.Body...), nil
+			return correlateCachedResult(known.Status.Body, submission.Correlation)
 		}
 		return nil, mapTransportError(err)
 	}
@@ -122,6 +140,38 @@ func (backend ControlBackend) SubmitCommand(ctx context.Context, submission rela
 		return nil, mapTransportError(err)
 	}
 	return append([]byte(nil), result.Payload...), nil
+}
+
+func correlateCachedResult(payload []byte, correlation relay.Correlation) ([]byte, error) {
+	if err := protocol.ValidateResult(payload); err != nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &result); err != nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	fields := map[string]any{
+		"id":           correlation.RequestID,
+		"session":      correlation.SessionID,
+		"nonce":        correlation.Nonce,
+		"delivery_id":  correlation.DeliveryID,
+		"operation_id": correlation.OperationID,
+	}
+	for name, value := range fields {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return nil, relay.ErrTransportUnavailable
+		}
+		result[name] = encoded
+	}
+	correlated, err := json.Marshal(result)
+	if err != nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	if err := protocol.ValidateResult(correlated); err != nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	return correlated, nil
 }
 
 func (backend ControlBackend) mutationFailureResult(submission relay.CommandSubmission, code, message string) ([]byte, error) {

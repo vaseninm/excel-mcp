@@ -1,0 +1,678 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { loadBridgeModule } from "./helpers/load-module.mjs";
+
+const {
+  canonicalSnapshotJSON,
+  decodeSnapshotChunks,
+  digestSnapshot,
+  encodeSnapshotChunks,
+  sameSnapshotFootprint,
+  SetRangeRecoveryCoordinator,
+  HostVerifiedSetRangeRestorer,
+  snapshotFromLoadedRange,
+  OfficeRecoveryStore,
+  RestoreConflictError,
+} = await loadBridgeModule("src/excel/rollback.ts");
+
+function snapshot(overrides = {}) {
+  return {
+    version: 1,
+    sheet_id: "sheet-1",
+    address: "A1:B2",
+    row_count: 2,
+    column_count: 2,
+    cells: [
+      [
+        { kind: "string", value: "=literal" },
+        { kind: "formula", formula: "=A1" },
+      ],
+      [{ kind: "blank" }, { kind: "number", value: 42 }],
+    ],
+    number_formats: [
+      ["General", "0.00"],
+      ["General", "0"],
+    ],
+    footprint: { contents: true, number_format: true },
+    ...overrides,
+  };
+}
+
+test("typed snapshots distinguish formula-like text from exact A1 formulas", () => {
+  const range = {
+    address: "'Data'!A1:B2",
+    rowIndex: 0,
+    columnIndex: 0,
+    rowCount: 2,
+    columnCount: 2,
+    values: [
+      ["=literal", 10],
+      ["", true],
+    ],
+    formulas: [
+      ["=literal", "=A1"],
+      ["", true],
+    ],
+    valueTypes: [
+      ["String", "Double"],
+      ["Empty", "Boolean"],
+    ],
+    numberFormat: [
+      ["General", "0.00"],
+      ["General", "General"],
+    ],
+  };
+  const typed = snapshotFromLoadedRange(
+    "sheet-1",
+    range,
+    [{ rowIndex: 0, columnIndex: 1, rowCount: 1, columnCount: 1 }],
+    true,
+  );
+  assert.deepEqual(typed.cells, [
+    [
+      { kind: "string", value: "=literal" },
+      { kind: "formula", formula: "=A1" },
+    ],
+    [{ kind: "blank" }, { kind: "boolean", value: true }],
+  ]);
+  assert.equal("values" in typed, false, "computed values are absent from the payload");
+});
+
+test("unsupported/error cell types and invalid formula masks fail closed", () => {
+  const base = {
+    address: "A1",
+    rowIndex: 0,
+    columnIndex: 0,
+    rowCount: 1,
+    columnCount: 1,
+    values: [["#VALUE!"]],
+    formulas: [["#VALUE!"]],
+    valueTypes: [["Error"]],
+    numberFormat: [["General"]],
+  };
+  assert.throws(() => snapshotFromLoadedRange("sheet-1", base, [], false), /value type/);
+  assert.throws(
+    () =>
+      snapshotFromLoadedRange(
+        "sheet-1",
+        { ...base, valueTypes: [["Double"]], values: [[1]], formulas: [[1]] },
+        [{ rowIndex: 2, columnIndex: 0, rowCount: 1, columnCount: 1 }],
+        false,
+      ),
+    /outside the target range/,
+  );
+});
+
+test("snapshot chunks are inert base64url and round trip Unicode/formulas exactly", () => {
+  const original = snapshot({
+    cells: [
+      [
+        { kind: "string", value: "Привет =SUM(A1:A2)" },
+        { kind: "formula", formula: "='Other Sheet'!$A$1" },
+      ],
+      [{ kind: "blank" }, { kind: "number", value: 1.25 }],
+    ],
+  });
+  const chunks = encodeSnapshotChunks(original);
+  assert.ok(chunks.every((chunk) => /^[A-Za-z0-9_-]*$/.test(chunk)));
+  assert.deepEqual(decodeSnapshotChunks(chunks), original);
+  assert.throws(() => decodeSnapshotChunks(["=1+1"]), /chunks are invalid/);
+});
+
+test("canonical digest ignores object insertion order but not snapshot data", async () => {
+  const original = snapshot();
+  const reordered = {
+    footprint: original.footprint,
+    number_formats: original.number_formats,
+    cells: original.cells,
+    column_count: original.column_count,
+    row_count: original.row_count,
+    address: original.address,
+    sheet_id: original.sheet_id,
+    version: original.version,
+  };
+  assert.equal(canonicalSnapshotJSON(original), canonicalSnapshotJSON(reordered));
+  assert.equal(await digestSnapshot(original), await digestSnapshot(reordered));
+  assert.notEqual(
+    await digestSnapshot(original),
+    await digestSnapshot(
+      snapshot({
+        cells: [
+          [{ kind: "blank" }, { kind: "formula", formula: "=A1" }],
+          [{ kind: "blank" }, { kind: "number", value: 42 }],
+        ],
+      }),
+    ),
+  );
+});
+
+test("canonical snapshot JSON matches Go encoding/json HTML and separator escaping", () => {
+  const value = snapshot({
+    cells: [
+      [
+        { kind: "string", value: "<&>\u2028\u2029" },
+        { kind: "formula", formula: "=A1" },
+      ],
+      [{ kind: "blank" }, { kind: "number", value: 42 }],
+    ],
+  });
+  const canonical = canonicalSnapshotJSON(value);
+  assert.match(canonical, /\\u003c\\u0026\\u003e\\u2028\\u2029/);
+  assert.equal(canonical.includes("<&>"), false);
+});
+
+test("footprint comparison ignores number formats unless the write touched them", () => {
+  const baseline = snapshot({ footprint: { contents: true, number_format: false } });
+  const changedFormat = snapshot({
+    footprint: { contents: true, number_format: false },
+    number_formats: [
+      ["@", "@"],
+      ["@", "@"],
+    ],
+  });
+  assert.equal(sameSnapshotFootprint(changedFormat, baseline), true);
+  assert.equal(
+    sameSnapshotFootprint(
+      { ...changedFormat, footprint: { contents: true, number_format: true } },
+      { ...baseline, footprint: { contents: true, number_format: true } },
+    ),
+    false,
+  );
+});
+
+test("coordinator registers the exact round-tripped snapshot before exposing it", async () => {
+  const events = [];
+  const stored = snapshot();
+  const digest = await digestSnapshot(stored);
+  const coordinator = new SetRangeRecoveryCoordinator({
+    store: {
+      async captureAndStore(snapshotId, input) {
+        events.push(["store", snapshotId, input]);
+        return stored;
+      },
+      async captureBaseline(snapshotId, original) {
+        events.push(["baseline", snapshotId, original]);
+        return stored;
+      },
+    },
+    client: {
+      async registerRecoverySnapshot(request) {
+        events.push(["register", request]);
+        return {
+          version: "1.0.0",
+          snapshot_id: request.snapshotId,
+          snapshot_digest: digest,
+          restore_token: "restore-v1.payload.signature",
+        };
+      },
+      async registerRecoveryBaseline(request) {
+        events.push(["register-baseline", request]);
+        return {
+          version: "1.0.0",
+          snapshot_id: request.snapshotId,
+          baseline_digest: digest,
+          state: "ready",
+        };
+      },
+    },
+    newSnapshotId: () => "snapshot-1",
+  });
+  const context = {
+    session: "session-a",
+    tool: "set_range",
+    args: {},
+    requestId: "request-1",
+    nonce: "nonce-1",
+    deliveryId: "delivery-1",
+    operationId: "op-1",
+    connectionId: "addin-1",
+  };
+  const prepared = await coordinator.prepare(context, {
+    sheet: "Data",
+    range: "A1:B2",
+    values: [
+      [1, 2],
+      [3, 4],
+    ],
+  });
+  assert.deepEqual(
+    events.map(([kind]) => kind),
+    ["store", "register"],
+  );
+  assert.deepEqual(events[1][1], {
+    id: "request-1",
+    session: "session-a",
+    nonce: "nonce-1",
+    deliveryId: "delivery-1",
+    operationId: "op-1",
+    connectionId: "addin-1",
+    snapshotId: "snapshot-1",
+    snapshot: stored,
+  });
+  await coordinator.captureBaseline(prepared);
+  assert.deepEqual(
+    events.map(([kind]) => kind),
+    ["store", "register", "baseline", "register-baseline"],
+  );
+  assert.deepEqual(events[3][1], {
+    id: "request-1",
+    session: "session-a",
+    nonce: "nonce-1",
+    deliveryId: "delivery-1",
+    operationId: "op-1",
+    connectionId: "addin-1",
+    snapshotId: "snapshot-1",
+    baseline: stored,
+  });
+});
+
+test("coordinator rejects a host digest mismatch before mutation can begin", async () => {
+  const coordinator = new SetRangeRecoveryCoordinator({
+    store: {
+      async captureAndStore() {
+        return snapshot();
+      },
+    },
+    client: {
+      async registerRecoverySnapshot(request) {
+        return {
+          version: "1.0.0",
+          snapshot_id: request.snapshotId,
+          snapshot_digest: "0".repeat(64),
+          restore_token: "restore-v1.payload.signature",
+        };
+      },
+    },
+    newSnapshotId: () => "snapshot-1",
+  });
+  await assert.rejects(
+    () =>
+      coordinator.prepare(
+        {
+          session: "session-a",
+          tool: "set_range",
+          args: {},
+          requestId: "request-1",
+          nonce: "nonce-1",
+          deliveryId: "delivery-1",
+          operationId: "op-1",
+          connectionId: "addin-1",
+        },
+        { sheet: "Data", range: "A1", values: [[1]] },
+      ),
+    /different snapshot digest/,
+  );
+});
+
+function fakeRecoveryExcel() {
+  const state = {
+    recoveryExists: false,
+    recoveryVisibility: "Visible",
+    recoveryRows: [],
+    target: {
+      address: "Data!A1:B2",
+      rowIndex: 0,
+      columnIndex: 0,
+      values: [
+        ["=literal", 2],
+        ["", true],
+      ],
+      formulas: [
+        ["=literal", "=A1+1"],
+        ["", true],
+      ],
+      valueTypes: [
+        ["String", "Double"],
+        ["Empty", "Boolean"],
+      ],
+      numberFormat: [
+        ["General", "0.00"],
+        ["General", "General"],
+      ],
+      formulaCells: [[0, 1]],
+      hasSpill: false,
+      savedAsArray: false,
+      merged: false,
+    },
+  };
+
+  const loadable = (value) => ({ ...value, load() {} });
+  function recoverySheet() {
+    const sheet = {
+      isNullObject: !state.recoveryExists,
+      load() {},
+      get visibility() {
+        return state.recoveryVisibility;
+      },
+      set visibility(value) {
+        state.recoveryVisibility = value;
+      },
+      getRange(address) {
+        assert.equal(address, "A1");
+        return {
+          load() {},
+          get values() {
+            return [[state.recoveryRows[0]?.[0]]];
+          },
+          set values(value) {
+            state.recoveryRows[0] = [value[0][0], "", "", "", ""];
+          },
+        };
+      },
+      getUsedRangeOrNullObject() {
+        const present = state.recoveryRows.some((row) => row?.some((value) => value !== ""));
+        return loadable({
+          isNullObject: !present,
+          rowCount: state.recoveryRows.length,
+          values: structuredClone(state.recoveryRows),
+        });
+      },
+      getRangeByIndexes(startRow, startColumn, rowCount, columnCount) {
+        assert.equal(startColumn, 0);
+        assert.equal(columnCount, 5);
+        return {
+          set values(rows) {
+            for (let offset = 0; offset < rowCount; offset += 1) {
+              state.recoveryRows[startRow + offset] = structuredClone(rows[offset]);
+            }
+          },
+          clear() {
+            for (let offset = 0; offset < rowCount; offset += 1) {
+              state.recoveryRows[startRow + offset] = ["", "", "", "", ""];
+            }
+          },
+        };
+      },
+    };
+    return sheet;
+  }
+
+  function targetRange() {
+    const target = state.target;
+    const range = {
+      address: target.address,
+      rowIndex: target.rowIndex,
+      columnIndex: target.columnIndex,
+      rowCount: target.values.length,
+      columnCount: target.values[0].length,
+      values: structuredClone(target.values),
+      formulas: structuredClone(target.formulas),
+      valueTypes: structuredClone(target.valueTypes),
+      hasSpill: target.hasSpill,
+      savedAsArray: target.savedAsArray,
+      load() {},
+      getSpecialCellsOrNullObject() {
+        return loadable({
+          isNullObject: target.formulaCells.length === 0,
+          areas: {
+            items: target.formulaCells.map(([row, column]) =>
+              loadable({
+                rowIndex: row,
+                columnIndex: column,
+                rowCount: 1,
+                columnCount: 1,
+              }),
+            ),
+            load() {},
+          },
+        });
+      },
+      getMergedAreasOrNullObject() {
+        return loadable({ isNullObject: !target.merged });
+      },
+      clear() {
+        target.values = target.values.map((row) => row.map(() => ""));
+        target.formulas = target.formulas.map((row) => row.map(() => ""));
+        target.valueTypes = target.valueTypes.map((row) => row.map(() => "Empty"));
+        target.formulaCells = [];
+      },
+      getCell(row, column) {
+        return {
+          set formulas(value) {
+            target.formulas[row][column] = value[0][0];
+            target.values[row][column] = 999;
+            target.valueTypes[row][column] = "Double";
+            if (!target.formulaCells.some(([r, c]) => r === row && c === column)) {
+              target.formulaCells.push([row, column]);
+            }
+          },
+          set values(value) {
+            const raw = value[0][0];
+            const actual = typeof raw === "string" && raw.startsWith("'") ? raw.slice(1) : raw;
+            target.values[row][column] = actual;
+            target.formulas[row][column] = actual;
+            target.valueTypes[row][column] =
+              actual === null || actual === ""
+                ? "Empty"
+                : typeof actual === "string"
+                  ? "String"
+                  : typeof actual === "boolean"
+                    ? "Boolean"
+                    : Number.isInteger(actual)
+                      ? "Integer"
+                      : "Double";
+          },
+        };
+      },
+      get numberFormat() {
+        return structuredClone(target.numberFormat);
+      },
+      set numberFormat(value) {
+        target.numberFormat = structuredClone(value);
+      },
+    };
+    return range;
+  }
+
+  const run = async (batch) =>
+    batch({
+      workbook: {
+        worksheets: {
+          getItem(nameOrId) {
+            if (nameOrId === "Data" || nameOrId === "sheet-1") {
+              return { id: "sheet-1", load() {}, getRange: () => targetRange() };
+            }
+            if (nameOrId === "_xlmcp_recovery_v1" && state.recoveryExists) {
+              return recoverySheet();
+            }
+            throw new Error(`missing worksheet ${nameOrId}`);
+          },
+          getItemOrNullObject(name) {
+            assert.equal(name, "_xlmcp_recovery_v1");
+            return recoverySheet();
+          },
+          add(name) {
+            assert.equal(name, "_xlmcp_recovery_v1");
+            state.recoveryExists = true;
+            return recoverySheet();
+          },
+        },
+      },
+      async sync() {},
+    });
+  return { state, run };
+}
+
+test("Office recovery store round-trips inert snapshot, baseline and exact restore", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const original = await store.captureAndStore("snapshot-1", {
+    sheet: "Data",
+    range: "A1:B2",
+    values: [
+      [1, 2],
+      [3, 4],
+    ],
+    numberFormats: [
+      ["0", "0"],
+      ["0", "0"],
+    ],
+  });
+  assert.equal(excel.state.recoveryVisibility, "VeryHidden");
+  assert.ok(
+    excel.state.recoveryRows.slice(1).every((row) => /^[A-Za-z0-9_-]*$/.test(row[4])),
+    "stored payload cells contain inert base64url only",
+  );
+
+  excel.state.target.values = [
+    [10, 20],
+    [30, 40],
+  ];
+  excel.state.target.formulas = structuredClone(excel.state.target.values);
+  excel.state.target.valueTypes = [
+    ["Integer", "Integer"],
+    ["Integer", "Integer"],
+  ];
+  excel.state.target.formulaCells = [];
+  excel.state.target.numberFormat = [
+    ["0", "0"],
+    ["0", "0"],
+  ];
+  await store.captureBaseline("snapshot-1", original);
+  const result = await store.restore("snapshot-1", await digestSnapshot(original));
+  assert.deepEqual(result, {
+    snapshotId: "snapshot-1",
+    sheetId: "sheet-1",
+    address: "A1:B2",
+    restored: true,
+  });
+  assert.deepEqual(excel.state.target.values, [
+    ["=literal", 999],
+    ["", true],
+  ]);
+  assert.deepEqual(excel.state.target.formulas[0][1], "=A1+1");
+  assert.deepEqual(excel.state.target.numberFormat, [
+    ["General", "0.00"],
+    ["General", "General"],
+  ]);
+  assert.equal(
+    excel.state.recoveryRows.slice(1).some((row) => row[0] === "snapshot-1"),
+    true,
+  );
+  await store.deleteSnapshot("snapshot-1");
+  assert.equal(
+    excel.state.recoveryRows.slice(1).some((row) => row[0] === "snapshot-1"),
+    false,
+  );
+});
+
+test("host-verified restorer authorizes, restores, commits and only then cleans up", async () => {
+  const events = [];
+  const restorer = new HostVerifiedSetRangeRestorer({
+    store: {
+      async restore(snapshotId, digest) {
+        events.push(["restore", snapshotId, digest]);
+        return { snapshotId, sheetId: "sheet-1", address: "B10", restored: true };
+      },
+      async deleteSnapshot(snapshotId) {
+        events.push(["delete", snapshotId]);
+      },
+    },
+    client: {
+      async authorizeRecoveryRestore(request) {
+        events.push(["authorize", request]);
+        return {
+          version: "1.0.0",
+          source_operation_id: "operation-source",
+          snapshot_id: "snapshot-1",
+          snapshot_digest: "a".repeat(64),
+        };
+      },
+      async markRecoveryRestored(request) {
+        events.push(["mark", request]);
+        return {
+          version: "1.0.0",
+          source_operation_id: request.sourceOperationId,
+          snapshot_id: request.snapshotId,
+          state: "restored",
+        };
+      },
+    },
+  });
+  const request = {
+    id: "request-restore",
+    session: "session-a",
+    nonce: "nonce-restore",
+    deliveryId: "delivery-restore",
+    operationId: "operation-restore",
+    connectionId: "addin-1",
+    restoreToken: "restore-v1.payload.signature",
+  };
+  const result = await restorer.restore(request);
+  assert.deepEqual(
+    events.map(([kind]) => kind),
+    ["authorize", "restore", "mark", "delete"],
+  );
+  assert.deepEqual(events[2][1], {
+    ...request,
+    sourceOperationId: "operation-source",
+    snapshotId: "snapshot-1",
+  });
+  assert.deepEqual(result, {
+    snapshotId: "snapshot-1",
+    sheetId: "sheet-1",
+    address: "B10",
+    restored: true,
+  });
+});
+
+test("Office recovery store preserves snapshot rows when baseline conflicts", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const original = await store.captureAndStore("snapshot-1", {
+    sheet: "Data",
+    range: "A1:B2",
+    values: [
+      [1, 2],
+      [3, 4],
+    ],
+  });
+  await store.captureBaseline("snapshot-1", original);
+  excel.state.target.values[1][1] = false;
+  await assert.rejects(
+    () => digestSnapshot(original).then((digest) => store.restore("snapshot-1", digest)),
+    RestoreConflictError,
+  );
+  assert.equal(
+    excel.state.recoveryRows.slice(1).some((row) => row[0] === "snapshot-1"),
+    true,
+  );
+});
+
+test("Office recovery store rejects missing API, spill and merged targets before storage", async () => {
+  const excel = fakeRecoveryExcel();
+  const unavailable = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => false });
+  await assert.rejects(
+    () => unavailable.captureAndStore("snapshot-1", { sheet: "Data", range: "A1", values: [[1]] }),
+    /ExcelApi 1.13/,
+  );
+  excel.state.target.hasSpill = true;
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  await assert.rejects(
+    () =>
+      store.captureAndStore("snapshot-2", {
+        sheet: "Data",
+        range: "A1:B2",
+        values: [
+          [1, 2],
+          [3, 4],
+        ],
+      }),
+    /Spill/,
+  );
+  excel.state.target.hasSpill = false;
+  excel.state.target.merged = true;
+  await assert.rejects(
+    () =>
+      store.captureAndStore("snapshot-3", {
+        sheet: "Data",
+        range: "A1:B2",
+        values: [
+          [1, 2],
+          [3, 4],
+        ],
+      }),
+    /Merged/,
+  );
+  assert.equal(excel.state.recoveryExists, false);
+});

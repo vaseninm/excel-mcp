@@ -1,0 +1,138 @@
+/**
+ * Narrow workbook adapter boundary adapted from BuWH/open-excel
+ * src/lib/adapters/types.ts and src/lib/types/workbook.ts at
+ * 5bd3d3e4d3fd62bd997992b2e0a4003ecfb595eb.
+ */
+
+export type PrimitiveCellValue = string | number | boolean | null;
+export type ValueMatrix = readonly (readonly PrimitiveCellValue[])[];
+export type FormulaMatrix = readonly (readonly (string | null)[])[];
+export type NumberFormatMatrix = readonly (readonly string[])[];
+export type RangeInclude = "values" | "formulas" | "number_formats" | "formatting";
+
+/** Internal execution input; transport/session fields stay outside the adapter. */
+export interface SetRangeInput {
+  readonly sheet: string;
+  readonly range: string;
+  readonly values?: ValueMatrix;
+  readonly formulas?: FormulaMatrix;
+  readonly numberFormats?: NumberFormatMatrix;
+}
+
+export interface SetRangeResult {
+  readonly sheet: string;
+  readonly address: string;
+  readonly rowCount: number;
+  readonly columnCount: number;
+  readonly valueCells: number;
+  readonly formulaCells: number;
+  readonly numberFormatCells: number;
+}
+
+export interface WorkbookContextOptions {
+  readonly includeSelection: boolean;
+  readonly includeObjects: boolean;
+}
+
+export interface WorkbookContextSheet {
+  readonly id: string;
+  readonly name: string;
+  readonly position: number;
+  readonly visibility: string;
+  readonly usedRange: null | {
+    readonly address: string;
+    readonly rowCount: number;
+    readonly columnCount: number;
+  };
+}
+
+export interface WorkbookContextResult {
+  readonly workbook: string;
+  readonly activeSheet: string;
+  readonly selection?: {
+    readonly sheet: string;
+    readonly address: string;
+  };
+  readonly sheets: readonly WorkbookContextSheet[];
+  readonly tables?: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly sheet: string;
+  }[];
+  readonly charts?: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly sheet: string;
+    readonly type: string;
+  }[];
+  readonly pivotTables?: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly sheet: string;
+  }[];
+  readonly namedRanges?: readonly {
+    readonly name: string;
+    readonly scope: string;
+    readonly sheet?: string;
+  }[];
+}
+
+export interface RangeFormatting {
+  readonly font: {
+    readonly name: string | null;
+    readonly size: number | null;
+    readonly bold: boolean | null;
+    readonly italic: boolean | null;
+    readonly underline: string | null;
+    readonly color: string | null;
+  };
+  readonly fill: {
+    readonly color: string | null;
+  };
+  readonly horizontalAlignment: string | null;
+  readonly verticalAlignment: string | null;
+  readonly wrapText: boolean | null;
+}
+
+export interface GetRangeInput {
+  readonly sheet: string;
+  readonly range: string;
+  readonly include: readonly RangeInclude[];
+}
+
+export interface GetRangeResult {
+  readonly workbook: string;
+  readonly sheet: string;
+  readonly sheetId: string;
+  readonly address: string;
+  readonly rowCount: number;
+  readonly columnCount: number;
+  readonly include: readonly RangeInclude[];
+  readonly values?: readonly (readonly unknown[])[];
+  readonly formulas?: readonly (readonly (string | null)[])[];
+  readonly numberFormats?: NumberFormatMatrix;
+  readonly formatting?: readonly (readonly RangeFormatting[])[];
+}
+
+export interface SelectionResult {
+  readonly workbook: string;
+  readonly sheet: string;
+  readonly address: string;
+  readonly rowCount: number;
+  readonly columnCount: number;
+  readonly values: readonly (readonly unknown[])[];
+  /** Null marks a constant cell; formula strings are always A1 formulas. */
+  readonly formulas: readonly (readonly (string | null)[])[];
+  readonly numberFormats: NumberFormatMatrix;
+  /** Uniform range-level metadata; null means the selection has mixed values. */
+  readonly formatting: RangeFormatting;
+}
+
+export interface WorkbookAdapter {
+  readonly kind: "office";
+  readonly label: string;
+  getWorkbookContext(options: WorkbookContextOptions): Promise<WorkbookContextResult>;
+  getSelection(): Promise<SelectionResult>;
+  getRange(input: GetRangeInput): Promise<GetRangeResult>;
+  setRange(input: SetRangeInput): Promise<SetRangeResult>;
+}

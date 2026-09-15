@@ -2,6 +2,8 @@ package sessions
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -341,6 +343,7 @@ func TestPartialFailurePersistsOutcomeAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	mutation := request(clock, relay.KindMutation, "request-partial", "session-a", "delivery-partial")
+	mutation.Recovery = operations.UnavailableRecovery(operations.RecoveryReasonSnapshotNotRegistered)
 	if _, err := registry.Enqueue(mutation); err != nil {
 		t.Fatal(err)
 	}
@@ -351,6 +354,13 @@ func TestPartialFailurePersistsOutcomeAndRecovery(t *testing.T) {
 	body := json.RawMessage(`{"code":"OFFICEJS_ERROR","message":"formatting failed after values sync"}`)
 	failed := relay.Completion{Execution: relay.ExecutionFailed, Outcome: relay.MutationUnknown, PayloadDigest: PayloadDigest(body)}
 	recovery := operations.Recovery{State: "ready", SnapshotID: "snapshot-1", RestoreToken: "restore-token-1"}
+	if err := registry.RegisterRecoverySnapshot(delivery.Snapshot.Correlation, "connection-a", recovery.SnapshotID, recovery.RestoreToken); err != nil {
+		t.Fatal(err)
+	}
+	baselineDigest := sha256.Sum256([]byte("actual post-failure baseline"))
+	if err := registry.RegisterRecoveryBaseline(delivery.Snapshot.Correlation, "connection-a", recovery.SnapshotID, hex.EncodeToString(baselineDigest[:])); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := registry.CompleteWithRecovery(delivery.Snapshot.Correlation, failed, body, recovery); err != nil {
 		t.Fatal(err)
 	}
@@ -454,6 +464,18 @@ func (s *failingDispatchStore) Reserve(identity operations.Identity) (operations
 }
 func (s *failingDispatchStore) MarkPossiblyDispatched(relay.OperationID, relay.Correlation) error {
 	return s.err
+}
+func (s *failingDispatchStore) RegisterSnapshot(relay.OperationID, relay.Correlation, string, string) error {
+	return fmt.Errorf("unexpected snapshot registration")
+}
+func (s *failingDispatchStore) RegisterBaseline(relay.OperationID, relay.Correlation, string, string) error {
+	return fmt.Errorf("unexpected baseline registration")
+}
+func (s *failingDispatchStore) AuthorizeRestore(relay.OperationID, relay.Correlation, relay.OperationID, string, string) error {
+	return fmt.Errorf("unexpected restore authorization")
+}
+func (s *failingDispatchStore) MarkRestored(relay.OperationID, string, string, relay.OperationID, relay.Correlation) error {
+	return fmt.Errorf("unexpected restored transition")
 }
 func (s *failingDispatchStore) MarkUnknown(relay.OperationID) error { return nil }
 func (s *failingDispatchStore) Complete(relay.OperationID, relay.Correlation, relay.Completion, json.RawMessage, operations.Recovery) (relay.CompletionDisposition, error) {

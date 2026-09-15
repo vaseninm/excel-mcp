@@ -110,7 +110,9 @@ func TestJournalTerminalResultSurvivesRestart(t *testing.T) {
 	reserveAndDispatch(t, journal, identity)
 	body := json.RawMessage(`{"result":"persisted"}`)
 	completion := succeeded(body)
-	if disposition, err := journal.Complete(identity.OperationID, identity.Correlation, completion, body, operations.Recovery{State: "ready", SnapshotID: "snapshot-1", RestoreToken: "restore-token-1"}); err != nil || disposition != relay.CompletionApplied {
+	recovery := operations.Recovery{State: "ready", SnapshotID: "snapshot-1", RestoreToken: "restore-token-1"}
+	registerReadyRecovery(t, journal, identity, recovery)
+	if disposition, err := journal.Complete(identity.OperationID, identity.Correlation, completion, body, recovery); err != nil || disposition != relay.CompletionApplied {
 		t.Fatalf("complete = (%s, %v), want applied", disposition, err)
 	}
 
@@ -292,6 +294,7 @@ func TestJournalResultTTLDoesNotExtendOnStatusOrDuplicate(t *testing.T) {
 	reserveAndDispatch(t, j, identity)
 	body := json.RawMessage(`{"result":"expires-from-first-terminal"}`)
 	recovery := operations.Recovery{State: "ready", SnapshotID: "snapshot-ttl", RestoreToken: "restore-ttl"}
+	registerReadyRecovery(t, j, identity, recovery)
 	if disposition, err := j.Complete(identity.OperationID, identity.Correlation, succeeded(body), body, recovery); err != nil || disposition != relay.CompletionApplied {
 		t.Fatalf("complete = (%s, %v)", disposition, err)
 	}
@@ -343,6 +346,7 @@ func TestJournalStartupCleanupExpiresBodyAndPreservesRecovery(t *testing.T) {
 	reserveAndDispatch(t, j, identity)
 	body := json.RawMessage(`{"result":"sensitive workbook value"}`)
 	recovery := operations.Recovery{State: "ready", SnapshotID: "snapshot-startup", RestoreToken: "restore-startup"}
+	registerReadyRecovery(t, j, identity, recovery)
 	if _, err := j.Complete(identity.OperationID, identity.Correlation, succeeded(body), body, recovery); err != nil {
 		t.Fatal(err)
 	}
@@ -390,6 +394,7 @@ func TestJournalQuotaEvictsOldestTerminalBodyOnly(t *testing.T) {
 	for index := range identities {
 		identities[index] = testIdentity("operation-quota-"+string(rune('a'+index)), "session-quota", `{}`)
 		reserveAndDispatch(t, j, identities[index])
+		registerReadyRecovery(t, j, identities[index], recovery)
 		body := json.RawMessage(`{"result":"` + strings.Repeat(string(rune('a'+index)), 400) + `"}`)
 		if _, err := j.Complete(identities[index].OperationID, identities[index].Correlation, succeeded(body), body, recovery); err != nil {
 			t.Fatalf("complete %d: %v", index, err)
@@ -525,6 +530,17 @@ func reserveAndDispatch(t *testing.T, journal *operations.Journal, identity oper
 	}
 	if err := journal.MarkPossiblyDispatched(identity.OperationID, identity.Correlation); err != nil {
 		t.Fatalf("mark possibly dispatched = %v", err)
+	}
+}
+
+func registerReadyRecovery(t *testing.T, journal *operations.Journal, identity operations.Identity, recovery operations.Recovery) {
+	t.Helper()
+	if err := journal.RegisterSnapshot(identity.OperationID, identity.Correlation, recovery.SnapshotID, recovery.RestoreToken); err != nil {
+		t.Fatalf("register snapshot = %v", err)
+	}
+	baselineDigest := sha256.Sum256([]byte("baseline:" + string(identity.OperationID)))
+	if err := journal.RegisterBaseline(identity.OperationID, identity.Correlation, recovery.SnapshotID, hex.EncodeToString(baselineDigest[:])); err != nil {
+		t.Fatalf("register baseline = %v", err)
 	}
 }
 

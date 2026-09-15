@@ -123,6 +123,38 @@ func TestRelayClientListsWorkbooksThroughMCP(t *testing.T) {
 	}
 }
 
+func TestRelayClientReadsOperationStatusAndMapsMissingOperation(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || request.Header.Get("Authorization") != "Bearer pair-secret" {
+			t.Errorf("request = %s %s headers %v", request.Method, request.URL.Path, request.Header)
+		}
+		switch request.URL.Path {
+		case relay.OperationsPath + "/operation-a":
+			_, _ = io.WriteString(response, `{"operation_id":"operation-a","session":"session-a","tool":"set_range","execution_state":"unknown","mutation_outcome":"unknown","recovery":{"state":"pending","snapshot_id":"snapshot-a","restore_token":"signed-restore","reason":"baseline_pending"},"retry_safe":false,"result_available":false,"result_expired":false}`)
+		case relay.OperationsPath + "/missing":
+			http.NotFound(response, request)
+		default:
+			http.NotFound(response, request)
+		}
+	}))
+	defer server.Close()
+	client := testRelayClient(t, server, bytes.Repeat([]byte{0x42}, 3*relayIdentifierBytes))
+
+	result, err := client.OperationStatus(context.Background(), "operation-a")
+	if err != nil || result.IsError {
+		t.Fatalf("operation status = %+v error=%v", result, err)
+	}
+	structured, ok := result.StructuredContent.(map[string]any)
+	if !ok || structured["operation_id"] != "operation-a" || structured["execution_state"] != "unknown" {
+		t.Fatalf("structured status = %#v", result.StructuredContent)
+	}
+
+	result, err = client.OperationStatus(context.Background(), "missing")
+	if err != nil || !result.IsError || mcpErrorCode(result.StructuredContent) != "OPERATION_NOT_FOUND" {
+		t.Fatalf("missing status = %+v error=%v", result, err)
+	}
+}
+
 func TestRelayClientRejectsInvalidSessionListing(t *testing.T) {
 	for name, body := range map[string]string{
 		"unknown field":    `{"version":"1.0.0","sessions":[],"secret":"leak"}`,

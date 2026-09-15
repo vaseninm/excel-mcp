@@ -42,13 +42,18 @@ func (values *stringList) Set(value string) error {
 }
 
 type dependencies struct {
-	getenv         func(string) string
-	userConfigDir  func() (string, error)
-	loadKeyPair    func(string, string) (tls.Certificate, error)
-	newServe       func(host.ServeConfig) (serveProcess, error)
-	loadCredential func(auth.PairingConfig) (pairingCredential, error)
-	newMCPServer   func(mcpserver.ServerConfig) (mcpProcess, error)
-	random         io.Reader
+	getenv            func(string) string
+	userConfigDir     func() (string, error)
+	loadKeyPair       func(string, string) (tls.Certificate, error)
+	initializeKeyring func(auth.KeyringConfig) (keyringBootstrap, error)
+	newServe          func(host.ServeConfig) (serveProcess, error)
+	loadCredential    func(auth.PairingConfig) (pairingCredential, error)
+	newMCPServer      func(mcpserver.ServerConfig) (mcpProcess, error)
+	random            io.Reader
+}
+
+type keyringBootstrap interface {
+	Close()
 }
 
 type serveProcess interface {
@@ -73,6 +78,9 @@ func defaultDependencies() dependencies {
 		getenv:        os.Getenv,
 		userConfigDir: os.UserConfigDir,
 		loadKeyPair:   tls.LoadX509KeyPair,
+		initializeKeyring: func(config auth.KeyringConfig) (keyringBootstrap, error) {
+			return auth.InitializeKeyring(config)
+		},
 		newServe: func(config host.ServeConfig) (serveProcess, error) {
 			return host.NewServeRuntime(config)
 		},
@@ -103,6 +111,8 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer, deps
 		return 2
 	}
 	switch arguments[0] {
+	case "init":
+		return runInit(arguments[1:], stderr, deps)
 	case "serve":
 		return runServe(ctx, arguments[1:], stderr, deps)
 	case "mcp":
@@ -117,6 +127,35 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer, deps
 		writeUsage(stderr)
 		return 2
 	}
+}
+
+type initOptions struct {
+	stateDirectory string
+}
+
+func runInit(arguments []string, stderr io.Writer, deps dependencies) int {
+	options, help, err := parseInitOptions(arguments, stderr, deps)
+	if help {
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "excel-live-mcp init: %v\n", err)
+		return 2
+	}
+	if deps.initializeKeyring == nil {
+		fmt.Fprintln(stderr, "excel-live-mcp init: signing keyring initializer is unavailable")
+		return 1
+	}
+	keyring, err := deps.initializeKeyring(auth.KeyringConfig{
+		Directory: filepath.Join(options.stateDirectory, "recovery"),
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "excel-live-mcp init: initialize restore signing keyring: %v\n", err)
+		return 1
+	}
+	keyring.Close()
+	fmt.Fprintf(stderr, "excel-live-mcp init: restore signing keyring is ready in %s\n", options.stateDirectory)
+	return 0
 }
 
 func runDoctor(ctx context.Context, arguments []string, stdout, stderr io.Writer, deps dependencies) int {
@@ -238,10 +277,20 @@ func runMCP(ctx context.Context, arguments []string, stderr io.Writer, deps depe
 		fmt.Fprintf(stderr, "excel-live-mcp mcp: %v\n", err)
 		return 1
 	}
-	server, err := deps.newMCPServer(mcpserver.ServerConfig{Handlers: map[string]mcp.ToolHandler{
-		"list_workbooks":  connection.ListWorkbooksHandler(),
-		"switch_workbook": connection.SwitchWorkbookHandler(),
-	}})
+	handlers := map[string]mcp.ToolHandler{
+		"list_workbooks":       connection.ListWorkbooksHandler(),
+		"switch_workbook":      connection.SwitchWorkbookHandler(),
+		"get_operation_status": connection.OperationStatusHandler(),
+	}
+	for _, tool := range []string{"get_workbook_context", "get_selection", "get_range", "set_range", "restore_operation"} {
+		handler, handlerErr := connection.Handler(tool)
+		if handlerErr != nil {
+			fmt.Fprintf(stderr, "excel-live-mcp mcp: %v\n", handlerErr)
+			return 1
+		}
+		handlers[tool] = handler
+	}
+	server, err := deps.newMCPServer(mcpserver.ServerConfig{Handlers: handlers})
 	if err != nil {
 		fmt.Fprintf(stderr, "excel-live-mcp mcp: %v\n", err)
 		return 1
@@ -289,6 +338,8 @@ func runServe(ctx context.Context, arguments []string, stderr io.Writer, deps de
 		ProductionOrigin:        options.productionOrigin,
 		DevelopmentOrigins:      append([]string(nil), options.developmentOrigins...),
 		AllowUnsafeExternalBind: options.allowUnsafeExternalBind,
+		RangeMaxCells:           options.rangeMaxCells,
+		RangeMaxBytes:           options.rangeMaxBytes,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "excel-live-mcp serve: %v\n", err)
@@ -315,6 +366,8 @@ type serveOptions struct {
 	productionOrigin        string
 	developmentOrigins      stringList
 	allowUnsafeExternalBind bool
+	rangeMaxCells           int
+	rangeMaxBytes           int
 }
 
 type mcpOptions struct {
@@ -328,6 +381,32 @@ type doctorOptions struct {
 	stateDirectory           string
 	certificateAuthorityPath string
 	manifestPath             string
+}
+
+func parseInitOptions(arguments []string, stderr io.Writer, deps dependencies) (initOptions, bool, error) {
+	configDirectory, err := deps.userConfigDir()
+	if err != nil {
+		return initOptions{}, false, fmt.Errorf("resolve user config directory: %w", err)
+	}
+	options := initOptions{stateDirectory: filepath.Join(configDirectory, "excel-live-mcp")}
+	flags := flag.NewFlagSet("excel-live-mcp init", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.StringVar(&options.stateDirectory, "state-dir", options.stateDirectory, "owner-only durable state directory")
+	if err := flags.Parse(arguments); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return initOptions{}, true, nil
+		}
+		return initOptions{}, false, err
+	}
+	if flags.NArg() != 0 {
+		return initOptions{}, false, fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	absolute, err := filepath.Abs(options.stateDirectory)
+	if err != nil {
+		return initOptions{}, false, err
+	}
+	options.stateDirectory = absolute
+	return options, false, nil
 }
 
 type doctorReport struct {
@@ -563,6 +642,8 @@ func parseServeOptions(arguments []string, stderr io.Writer, deps dependencies) 
 		address:          host.DefaultServeAddress,
 		stateDirectory:   filepath.Join(configDirectory, "excel-live-mcp"),
 		productionOrigin: relay.DefaultProductionOrigin,
+		rangeMaxCells:    10_000,
+		rangeMaxBytes:    1 << 20,
 	}
 	flags := flag.NewFlagSet("excel-live-mcp serve", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -574,6 +655,8 @@ func parseServeOptions(arguments []string, stderr io.Writer, deps dependencies) 
 	flags.StringVar(&options.productionOrigin, "origin", options.productionOrigin, "exact production Add-in origin")
 	flags.Var(&options.developmentOrigins, "dev-origin", "exact development origin; repeatable")
 	flags.BoolVar(&options.allowUnsafeExternalBind, "unsafe-external-bind", false, "allow an explicit non-loopback numeric bind")
+	flags.IntVar(&options.rangeMaxCells, "range-max-cells", options.rangeMaxCells, "maximum cells loaded for one range page")
+	flags.IntVar(&options.rangeMaxBytes, "range-max-bytes", options.rangeMaxBytes, "maximum UTF-8 bytes in one range result envelope")
 	if err := flags.Parse(arguments); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return serveOptions{}, true, nil
@@ -585,6 +668,9 @@ func parseServeOptions(arguments []string, stderr io.Writer, deps dependencies) 
 	}
 	if strings.TrimSpace(options.certificatePath) == "" || strings.TrimSpace(options.privateKeyPath) == "" {
 		return serveOptions{}, false, errors.New("--tls-cert and --tls-key are required")
+	}
+	if options.rangeMaxCells < 1 || options.rangeMaxBytes < 1 {
+		return serveOptions{}, false, errors.New("range pagination limits must be positive")
 	}
 	for _, path := range []*string{&options.stateDirectory, &options.assetsDirectory, &options.certificatePath, &options.privateKeyPath} {
 		if *path == "" {
@@ -631,5 +717,5 @@ func validateAssetsDirectory(directory string) error {
 }
 
 func writeUsage(writer io.Writer) {
-	fmt.Fprintln(writer, "Usage: excel-live-mcp <serve|mcp|doctor> [options]")
+	fmt.Fprintln(writer, "Usage: excel-live-mcp <init|serve|mcp|doctor> [options]")
 }

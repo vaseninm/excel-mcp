@@ -25,6 +25,64 @@ type fakeServeProcess struct {
 	waited  bool
 }
 
+type fakeKeyringBootstrap struct {
+	closed bool
+}
+
+func (keyring *fakeKeyringBootstrap) Close() { keyring.closed = true }
+
+func TestInitCommandCreatesKeyringIdempotentlyWithoutPrintingKeyMaterial(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	deps := defaultDependencies()
+	var firstDiagnostics bytes.Buffer
+	if code := run(context.Background(), []string{"init", "--state-dir", state}, &bytes.Buffer{}, &firstDiagnostics, deps); code != 0 {
+		t.Fatalf("first init exit = %d stderr=%q", code, firstDiagnostics.String())
+	}
+	statePath := filepath.Join(state, "recovery", "signing-keyring.json")
+	firstState, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secondDiagnostics bytes.Buffer
+	if code := run(context.Background(), []string{"init", "--state-dir", state}, &bytes.Buffer{}, &secondDiagnostics, deps); code != 0 {
+		t.Fatalf("second init exit = %d stderr=%q", code, secondDiagnostics.String())
+	}
+	secondState, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(firstState, secondState) {
+		t.Fatal("idempotent init replaced the existing signing keyring")
+	}
+	for _, diagnostics := range []string{firstDiagnostics.String(), secondDiagnostics.String()} {
+		if strings.Contains(diagnostics, "key-v1.") || strings.Contains(diagnostics, `"secret"`) {
+			t.Fatalf("init printed key material or key id: %q", diagnostics)
+		}
+	}
+}
+
+func TestInitCommandUsesAbsoluteRecoveryDirectoryAndClosesKeyring(t *testing.T) {
+	bootstrap := &fakeKeyringBootstrap{}
+	var received auth.KeyringConfig
+	deps := dependencies{
+		userConfigDir: func() (string, error) { return t.TempDir(), nil },
+		initializeKeyring: func(config auth.KeyringConfig) (keyringBootstrap, error) {
+			received = config
+			return bootstrap, nil
+		},
+	}
+	var stderr bytes.Buffer
+	if code := run(context.Background(), []string{"init", "--state-dir", "relative-state"}, &bytes.Buffer{}, &stderr, deps); code != 0 {
+		t.Fatalf("init exit = %d stderr=%q", code, stderr.String())
+	}
+	if !filepath.IsAbs(received.Directory) || filepath.Base(received.Directory) != "recovery" {
+		t.Fatalf("keyring directory = %q", received.Directory)
+	}
+	if !bootstrap.closed {
+		t.Fatal("initialized keyring was not closed")
+	}
+}
+
 func (process *fakeServeProcess) Start() error {
 	process.started = true
 	return nil
@@ -68,6 +126,7 @@ func TestServeCommandBuildsRuntimeWithoutPrintingSecret(t *testing.T) {
 		"serve", "--listen", "127.0.0.1:0", "--state-dir", filepath.Join(t.TempDir(), "state"),
 		"--assets-dir", assets, "--tls-cert", "certificate.pem", "--tls-key", "private-key.pem",
 		"--dev-origin", "http://127.0.0.1:5173", "--dev-origin", "http://localhost:5173",
+		"--range-max-cells", "17", "--range-max-bytes", "2048",
 	}, &stdout, &stderr, deps)
 	if code != 0 || !process.started || !process.waited {
 		t.Fatalf("run = code %d started=%v waited=%v stderr=%q", code, process.started, process.waited, stderr.String())
@@ -78,7 +137,8 @@ func TestServeCommandBuildsRuntimeWithoutPrintingSecret(t *testing.T) {
 	if strings.Contains(stderr.String(), secret) || !strings.Contains(stderr.String(), "pairing source: configured") {
 		t.Fatalf("unsafe or incomplete diagnostics = %q", stderr.String())
 	}
-	if received.PairingSecret != secret || received.Address != "127.0.0.1:0" || len(received.DevelopmentOrigins) != 2 {
+	if received.PairingSecret != secret || received.Address != "127.0.0.1:0" || len(received.DevelopmentOrigins) != 2 ||
+		received.RangeMaxCells != 17 || received.RangeMaxBytes != 2048 {
 		t.Fatalf("serve config = %+v", received)
 	}
 }
@@ -228,7 +288,10 @@ func TestMCPCommandLoadsCredentialAndRunsOnlyImplementedRegistry(t *testing.T) {
 	if credentialConfig.Directory != filepath.Join(state, "auth") || credentialConfig.ConfiguredSecret != "configured-secret" {
 		t.Fatalf("credential config = %+v", credentialConfig)
 	}
-	if len(serverConfig.Handlers) != 2 || serverConfig.Handlers["list_workbooks"] == nil || serverConfig.Handlers["switch_workbook"] == nil {
+	if len(serverConfig.Handlers) != 8 || serverConfig.Handlers["list_workbooks"] == nil || serverConfig.Handlers["switch_workbook"] == nil ||
+		serverConfig.Handlers["get_operation_status"] == nil || serverConfig.Handlers["get_workbook_context"] == nil ||
+		serverConfig.Handlers["get_selection"] == nil || serverConfig.Handlers["get_range"] == nil ||
+		serverConfig.Handlers["set_range"] == nil || serverConfig.Handlers["restore_operation"] == nil {
 		t.Fatalf("published handlers = %+v", serverConfig.Handlers)
 	}
 }

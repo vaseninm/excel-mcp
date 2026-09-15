@@ -64,6 +64,30 @@ func TestClientConnectionRegistersLazilyAndRetries(t *testing.T) {
 	}
 }
 
+func TestClientConnectionOperationStatusDoesNotRequireWorkbookSelection(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case relay.ClientsPath:
+			_, _ = io.WriteString(response, `{"version":"1.0.0","client_connection_id":"client-issued"}`)
+		case relay.OperationsPath + "/operation-a":
+			_, _ = io.WriteString(response, `{"operation_id":"operation-a","session":"session-gone","tool":"set_range","execution_state":"unknown","mutation_outcome":"unknown","recovery":{"state":"unavailable","reason":"snapshot_not_registered"},"retry_safe":false,"result_available":false,"result_expired":false}`)
+		default:
+			http.NotFound(response, request)
+		}
+	}))
+	defer server.Close()
+	connection := newTestClientConnection(t, server)
+	mcpClient := connectConnectionTestClient(t, map[string]mcp.ToolHandler{
+		"get_operation_status": connection.OperationStatusHandler(),
+	})
+	result := callConnectionTool(t, mcpClient, "get_operation_status", map[string]any{"operation_id": "operation-a"})
+	assertConnectionToolSuccess(t, result)
+	structured, ok := result.StructuredContent.(map[string]any)
+	if !ok || structured["session"] != "session-gone" || structured["execution_state"] != "unknown" {
+		t.Fatalf("operation status = %#v", result.StructuredContent)
+	}
+}
+
 func TestClientConnectionKeepsSelectionsIndependentAndFixesAcceptedTarget(t *testing.T) {
 	harness := newConnectionRelayHarness()
 	server := httptest.NewTLSServer(harness)

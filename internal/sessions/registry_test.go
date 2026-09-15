@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -205,6 +206,142 @@ func TestPostDispatchCancellationLeavesUnknownMutationTombstone(t *testing.T) {
 	}
 	if _, err := registry.Enqueue(req); !errors.Is(err, ErrRequestExists) {
 		t.Fatalf("terminal mutation tombstone reuse error = %v, want exists", err)
+	}
+}
+
+func TestRecoverySnapshotRegistrationBindsCurrentDispatchAndPersistsPendingState(t *testing.T) {
+	registry, clock := newTestRegistry(t, 2)
+	if err := registry.Register(workbook("session-a", "connection-a")); err != nil {
+		t.Fatal(err)
+	}
+	req := request(clock, relay.KindMutation, "request-a", "session-a", "delivery-a")
+	req.Recovery = operations.UnavailableRecovery(operations.RecoveryReasonSnapshotNotRegistered)
+	if _, err := registry.Enqueue(req); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterRecoverySnapshot(req.Correlation, "connection-a", "snapshot-before-dispatch", "restore-v1.payload.signature"); !errors.Is(err, relay.ErrCorrelationMismatch) {
+		t.Fatalf("queued registration error = %v, want correlation mismatch", err)
+	}
+	delivery, err := registry.Next(context.Background(), "session-a", "connection-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	correlation := delivery.Snapshot.Correlation
+	if err := registry.RegisterRecoverySnapshot(correlation, "connection-a", "snapshot-1", "restore-v1.payload.signature"); err != nil {
+		t.Fatal(err)
+	}
+	// The exact HTTP retry is idempotent.
+	if err := registry.RegisterRecoverySnapshot(correlation, "connection-a", "snapshot-1", "restore-v1.payload.signature"); err != nil {
+		t.Fatalf("idempotent registration: %v", err)
+	}
+	status, err := registry.OperationStatus(correlation.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Record.Recovery.State != "pending" || status.Record.Recovery.SnapshotID != "snapshot-1" || status.Record.Recovery.RestoreToken != "restore-v1.payload.signature" || status.Record.Recovery.Reason != operations.RecoveryReasonBaselinePending {
+		t.Fatalf("durable recovery = %+v", status.Record.Recovery)
+	}
+	if err := registry.RegisterRecoverySnapshot(correlation, "connection-b", "snapshot-1", "restore-v1.payload.signature"); !errors.Is(err, ErrSessionDisconnected) {
+		t.Fatalf("wrong connection error = %v, want disconnected", err)
+	}
+	stale := correlation
+	stale.DeliveryID = "stale-delivery"
+	if err := registry.RegisterRecoverySnapshot(stale, "connection-a", "snapshot-1", "restore-v1.payload.signature"); !errors.Is(err, relay.ErrCorrelationMismatch) {
+		t.Fatalf("stale correlation error = %v, want mismatch", err)
+	}
+	if err := registry.RegisterRecoverySnapshot(correlation, "connection-a", "snapshot-2", "restore-v1.other.signature"); !errors.Is(err, relay.ErrCorrelationMismatch) {
+		t.Fatalf("replacement registration error = %v, want mismatch", err)
+	}
+	if err := registry.RegisterRecoveryBaseline(correlation, "connection-b", "snapshot-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); !errors.Is(err, ErrSessionDisconnected) {
+		t.Fatalf("wrong-connection baseline error = %v, want disconnected", err)
+	}
+	if err := registry.RegisterRecoveryBaseline(stale, "connection-a", "snapshot-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); !errors.Is(err, relay.ErrCorrelationMismatch) {
+		t.Fatalf("stale baseline error = %v, want mismatch", err)
+	}
+	baselineDigest := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if err := registry.RegisterRecoveryBaseline(correlation, "connection-a", "snapshot-1", baselineDigest); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterRecoveryBaseline(correlation, "connection-a", "snapshot-1", baselineDigest); err != nil {
+		t.Fatalf("idempotent baseline registration: %v", err)
+	}
+	if err := registry.RegisterRecoveryBaseline(correlation, "connection-a", "snapshot-1", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); !errors.Is(err, operations.ErrOperationConflict) {
+		t.Fatalf("conflicting baseline registration = %v", err)
+	}
+	status, err = registry.OperationStatus(correlation.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReady := operations.Recovery{State: "ready", SnapshotID: "snapshot-1", RestoreToken: "restore-v1.payload.signature"}
+	if status.Record.Recovery != wantReady || status.Record.BaselineDigest != baselineDigest {
+		t.Fatalf("durable ready recovery = %+v", status.Record)
+	}
+}
+
+func TestRestoreAuthorizationRequiresCurrentDeliveryAndDurableReadySource(t *testing.T) {
+	registry, clock := newTestRegistry(t, 2)
+	if err := registry.Register(workbook("session-a", "connection-a")); err != nil {
+		t.Fatal(err)
+	}
+	source := request(clock, relay.KindMutation, "request-source", "session-a", "delivery-source")
+	source.Recovery = operations.UnavailableRecovery(operations.RecoveryReasonSnapshotNotRegistered)
+	if _, err := registry.Enqueue(source); err != nil {
+		t.Fatal(err)
+	}
+	sourceDelivery, err := registry.Next(context.Background(), "session-a", "connection-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "restore-v1.payload.signature"
+	if err := registry.RegisterRecoverySnapshot(sourceDelivery.Snapshot.Correlation, "connection-a", "snapshot-1", token); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterRecoveryBaseline(sourceDelivery.Snapshot.Correlation, "connection-a", "snapshot-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	ready := operations.Recovery{State: "ready", SnapshotID: "snapshot-1", RestoreToken: token}
+	sourceBody := json.RawMessage(`{"written":true}`)
+	if _, err := registry.CompleteWithRecovery(sourceDelivery.Snapshot.Correlation, completion(relay.KindMutation, relay.ExecutionSucceeded, sourceBody), sourceBody, ready); err != nil {
+		t.Fatal(err)
+	}
+
+	restore := request(clock, relay.KindMutation, "request-restore", "session-a", "delivery-restore")
+	restore.Tool = "restore_operation"
+	restore.Arguments = json.RawMessage(`{"operation_id":"operation-request-restore","restore_token":"restore-v1.payload.signature"}`)
+	if _, err := registry.Enqueue(restore); err != nil {
+		t.Fatal(err)
+	}
+	restoreDelivery, err := registry.Next(context.Background(), "session-a", "connection-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := relay.RestoreTokenClaims{
+		SessionID: "session-a", SourceOperationID: string(source.Correlation.OperationID), OperationKind: "set_range",
+		SnapshotID: "snapshot-1", SnapshotDigest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	}
+	if err := registry.AuthorizeRecoveryRestore(restoreDelivery.Snapshot.Correlation, "connection-b", claims, token); !errors.Is(err, ErrSessionDisconnected) {
+		t.Fatalf("wrong connection authorization = %v", err)
+	}
+	if err := registry.AuthorizeRecoveryRestore(restoreDelivery.Snapshot.Correlation, "connection-a", claims, "different-token"); !errors.Is(err, relay.ErrCorrelationMismatch) {
+		t.Fatalf("wrong delivered token authorization = %v", err)
+	}
+	if err := registry.AuthorizeRecoveryRestore(restoreDelivery.Snapshot.Correlation, "connection-a", claims, token); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.MarkRecoveryRestored(restoreDelivery.Snapshot.Correlation, "connection-a", claims, token); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.MarkRecoveryRestored(restoreDelivery.Snapshot.Correlation, "connection-a", claims, token); err != nil {
+		t.Fatalf("idempotent restored registration = %v", err)
+	}
+	sourceStatus, err := registry.OperationStatus(source.Correlation.OperationID)
+	if err != nil || sourceStatus.Record.Recovery != (operations.Recovery{State: "restored", SnapshotID: "snapshot-1"}) || sourceStatus.Record.BaselineDigest != "" {
+		t.Fatalf("source status = (%+v, %v)", sourceStatus.Record, err)
+	}
+	restoreRecovery := operations.Recovery{State: "restored", SnapshotID: "snapshot-1"}
+	restoreBody := json.RawMessage(`{"restored":true}`)
+	if _, err := registry.CompleteWithRecovery(restoreDelivery.Snapshot.Correlation, completion(relay.KindMutation, relay.ExecutionSucceeded, restoreBody), restoreBody, restoreRecovery); err != nil {
+		t.Fatal(err)
 	}
 }
 

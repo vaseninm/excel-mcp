@@ -1,0 +1,323 @@
+import { type CommandHandler, NormalizedError } from "../bridge/dispatcher";
+import { A1AddressError } from "./a1";
+import {
+  ExcelAdapterCapabilityError,
+  ExcelAdapterInputError,
+  validateSetRangeInput,
+} from "./office-workbook-adapter";
+import {
+  RangePageTooLargeError,
+  type RangePaginationBackend,
+  readRangePage,
+} from "./range-pagination";
+import { RestoreConflictError, type SetRangeRecovery, type SetRangeRestorer } from "./rollback";
+import type {
+  FormulaMatrix,
+  GetRangeInput,
+  NumberFormatMatrix,
+  RangeInclude,
+  SetRangeInput,
+  ValueMatrix,
+  WorkbookAdapter,
+} from "./types";
+
+/** Read operations expose only compact metadata or explicitly requested cells. */
+export function createReadHandlers(
+  adapter: WorkbookAdapter,
+  pagination?: RangePaginationBackend,
+): Readonly<Record<"get_workbook_context" | "get_selection" | "get_range", CommandHandler>> {
+  return {
+    get_workbook_context: async ({ args }) => {
+      return readOutcome(
+        adapter.getWorkbookContext({
+          includeSelection: args.include_selection !== false,
+          includeObjects: args.include_objects === true,
+        }),
+      );
+    },
+    get_selection: async () => readOutcome(adapter.getSelection()),
+    get_range: async (context) => {
+      const { args } = context;
+      if (args.cursor !== undefined && pagination === undefined) {
+        throw new NormalizedError("API_NOT_SUPPORTED", "Range cursors are implemented in task 7.4");
+      }
+      const representation = args.representation === "csv" ? "csv" : "json";
+      if (representation === "csv" && pagination === undefined) {
+        throw new NormalizedError(
+          "API_NOT_SUPPORTED",
+          "CSV range reads require pagination support",
+        );
+      }
+      const input: GetRangeInput = {
+        sheet: requiredString(args.sheet, "sheet"),
+        range: requiredString(args.range, "range"),
+        include: rangeIncludes(args.include),
+      };
+      if (
+        representation === "csv" &&
+        (input.include.length !== 1 || input.include[0] !== "values")
+      ) {
+        throw new NormalizedError("INVALID_ARGUMENTS", "CSV range reads require include: [values]");
+      }
+      if (pagination) {
+        try {
+          return {
+            result: await readRangePage(
+              context,
+              {
+                ...input,
+                representation,
+                ...(args.cursor === undefined
+                  ? {}
+                  : { cursor: requiredString(args.cursor, "cursor") }),
+              },
+              adapter,
+              pagination,
+            ),
+          };
+        } catch (error) {
+          if (error instanceof RangePageTooLargeError) {
+            throw new NormalizedError("CELL_TOO_LARGE", error.message, {
+              details: {
+                address: error.address,
+                required_bytes: error.requiredBytes,
+                limit_bytes: error.limitBytes,
+              },
+            });
+          }
+          if (args.cursor !== undefined && error instanceof RangeError) {
+            throw new NormalizedError("CURSOR_INVALID", error.message);
+          }
+          return readOutcome(Promise.reject(error));
+        }
+      }
+      return readOutcome(adapter.getRange(input));
+    },
+  };
+}
+
+/**
+ * Formula-safe write handler for the G1 slice. It deliberately stays separate
+ * from createReadHandlers so production cannot publish it before snapshot and
+ * recovery tasks 6.7-6.8 are complete.
+ */
+export function createSetRangeHandler(
+  adapter: WorkbookAdapter,
+  recovery: SetRangeRecovery,
+): CommandHandler {
+  return async (context) => {
+    const { args, operationId } = context;
+    if (!operationId) {
+      throw notApplied("INVALID_ARGUMENTS", "set_range requires an operation id");
+    }
+    if (args.format !== undefined) {
+      throw notApplied(
+        "API_NOT_SUPPORTED",
+        "The minimal set_range handler supports contents and number formats only",
+      );
+    }
+
+    const input: SetRangeInput = {
+      sheet: requiredString(args.sheet, "sheet"),
+      range: requiredString(args.range, "range"),
+      ...(args.values === undefined ? {} : { values: args.values as ValueMatrix }),
+      ...(args.formulas === undefined ? {} : { formulas: args.formulas as FormulaMatrix }),
+      ...(args.number_formats === undefined
+        ? {}
+        : { numberFormats: args.number_formats as NumberFormatMatrix }),
+    };
+    try {
+      validateSetRangeInput(input);
+    } catch (error) {
+      if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
+        throw notApplied("INVALID_ARGUMENTS", error.message);
+      }
+      throw error;
+    }
+
+    let prepared: Awaited<ReturnType<SetRangeRecovery["prepare"]>>;
+    try {
+      prepared = await recovery.prepare(context, input);
+    } catch (error) {
+      if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
+        throw notApplied("INVALID_ARGUMENTS", error.message);
+      }
+      if (error instanceof ExcelAdapterCapabilityError) {
+        throw notApplied(error.code, error.message);
+      }
+      throw new NormalizedError("OFFICEJS_ERROR", "Recovery snapshot registration failed", {
+        details: describe(error),
+        mutationOutcome: "not_applied",
+        recovery: {
+          state: "unavailable",
+          reason: "snapshot_not_registered",
+        },
+      });
+    }
+
+    let result: Awaited<ReturnType<WorkbookAdapter["setRange"]>>;
+    try {
+      result = await adapter.setRange(input);
+    } catch (writeError) {
+      try {
+        await recovery.captureBaseline(prepared);
+      } catch (baselineError) {
+        throw new NormalizedError(
+          "OFFICEJS_ERROR",
+          "The write failed and its recovery baseline could not be verified",
+          {
+            details: { write: describe(writeError), baseline: describe(baselineError) },
+            mutationOutcome: "unknown",
+            recovery: {
+              state: "blocked",
+              snapshot_id: prepared.snapshotId,
+              restore_token: prepared.restoreToken,
+              reason: "baseline_unverified",
+            },
+          },
+        );
+      }
+      throw new NormalizedError("OFFICEJS_ERROR", "The write failed after snapshot registration", {
+        details: describe(writeError),
+        mutationOutcome: "unknown",
+        recovery: readyRecovery(prepared),
+      });
+    }
+
+    try {
+      await recovery.captureBaseline(prepared);
+    } catch (error) {
+      throw new NormalizedError(
+        "OFFICEJS_ERROR",
+        "The write succeeded but baseline capture failed",
+        {
+          details: describe(error),
+          mutationOutcome: "applied",
+          recovery: {
+            state: "blocked",
+            snapshot_id: prepared.snapshotId,
+            restore_token: prepared.restoreToken,
+            reason: "baseline_unverified",
+          },
+        },
+      );
+    }
+    return {
+      result,
+      mutation: { outcome: "applied", recovery: readyRecovery(prepared) },
+    };
+  };
+}
+
+export function createRestoreOperationHandler(restorer: SetRangeRestorer): CommandHandler {
+  return async ({ args, operationId, session, requestId, nonce, deliveryId, connectionId }) => {
+    if (!operationId || !connectionId) {
+      throw notApplied(
+        "INVALID_ARGUMENTS",
+        "restore_operation requires operation and transport connection ids",
+      );
+    }
+    const restoreToken = requiredString(args.restore_token, "restore_token");
+    try {
+      const result = await restorer.restore({
+        id: requestId,
+        session,
+        nonce,
+        deliveryId,
+        operationId,
+        connectionId,
+        restoreToken,
+      });
+      return {
+        result,
+        mutation: {
+          outcome: "applied",
+          recovery: { state: "restored", snapshot_id: result.snapshotId },
+        },
+      };
+    } catch (error) {
+      if (error instanceof RestoreConflictError) {
+        throw new NormalizedError(error.code, error.message, { mutationOutcome: "not_applied" });
+      }
+      if (error instanceof NormalizedError) throw error;
+      if (
+        hasErrorCode(error, "RESTORE_NOT_READY") ||
+        hasErrorCode(error, "RESTORE_KEY_UNAVAILABLE")
+      ) {
+        throw new NormalizedError(error.code, describe(error), { mutationOutcome: "not_applied" });
+      }
+      throw error;
+    }
+  };
+}
+
+function requiredString(value: unknown, name: string): string {
+  if (typeof value !== "string" || value.length === 0) {
+    throw notApplied("INVALID_ARGUMENTS", `${name} must be a non-empty string`);
+  }
+  return value;
+}
+
+const defaultRangeIncludes: readonly RangeInclude[] = ["values", "formulas"];
+const rangeIncludeValues = new Set<RangeInclude>([
+  "values",
+  "formulas",
+  "number_formats",
+  "formatting",
+]);
+
+function rangeIncludes(value: unknown): readonly RangeInclude[] {
+  if (value === undefined) return defaultRangeIncludes;
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new NormalizedError("INVALID_ARGUMENTS", "include must be a non-empty array");
+  }
+  const result: RangeInclude[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string" || !rangeIncludeValues.has(entry as RangeInclude)) {
+      throw new NormalizedError("INVALID_ARGUMENTS", "include contains an unknown category");
+    }
+    if (result.includes(entry as RangeInclude)) {
+      throw new NormalizedError("INVALID_ARGUMENTS", "include categories must be unique");
+    }
+    result.push(entry as RangeInclude);
+  }
+  return result;
+}
+
+function notApplied(code: string, message: string): NormalizedError {
+  return new NormalizedError(code, message, { mutationOutcome: "not_applied" });
+}
+
+function readyRecovery(prepared: Awaited<ReturnType<SetRangeRecovery["prepare"]>>): {
+  readonly state: "ready";
+  readonly snapshot_id: string;
+  readonly restore_token: string;
+} {
+  return {
+    state: "ready",
+    snapshot_id: prepared.snapshotId,
+    restore_token: prepared.restoreToken,
+  };
+}
+
+function hasErrorCode<T extends string>(error: unknown, code: T): error is Error & { code: T } {
+  return error instanceof Error && (error as Error & { code?: unknown }).code === code;
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? `${error.name}: ${error.message}` : "non-error value thrown";
+}
+
+async function readOutcome(result: Promise<unknown>): Promise<{ readonly result: unknown }> {
+  try {
+    return { result: await result };
+  } catch (error) {
+    if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
+      throw new NormalizedError("INVALID_ARGUMENTS", error.message);
+    }
+    if (error instanceof ExcelAdapterCapabilityError) {
+      throw new NormalizedError(error.code, error.message);
+    }
+    throw error;
+  }
+}

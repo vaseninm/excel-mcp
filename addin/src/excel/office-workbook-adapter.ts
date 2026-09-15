@@ -1,0 +1,542 @@
+/**
+ * Office.js execution boundary adapted from BuWH/open-excel
+ * src/lib/adapters/officeWorkbook.ts at
+ * 5bd3d3e4d3fd62bd997992b2e0a4003ecfb595eb.
+ *
+ * The donor's direct formulas/values split is retained, while this version
+ * validates rectangular matrices, supports mixed formula/value targets and
+ * protects literal strings that Excel would otherwise interpret as formulas
+ * or consume as a text-prefix.
+ * It is intentionally not registered in the public dispatcher yet.
+ */
+import { parseRangeAddress } from "./a1";
+import type {
+  FormulaMatrix,
+  GetRangeInput,
+  GetRangeResult,
+  NumberFormatMatrix,
+  PrimitiveCellValue,
+  RangeFormatting,
+  SelectionResult,
+  SetRangeInput,
+  SetRangeResult,
+  ValueMatrix,
+  WorkbookAdapter,
+  WorkbookContextOptions,
+  WorkbookContextResult,
+} from "./types";
+
+export class ExcelAdapterInputError extends Error {
+  readonly code = "INVALID_ARGUMENTS";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ExcelAdapterInputError";
+  }
+}
+
+export class ExcelAdapterCapabilityError extends Error {
+  readonly code = "API_NOT_SUPPORTED";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ExcelAdapterCapabilityError";
+  }
+}
+
+type ExcelBatchRunner = <T>(batch: (context: Excel.RequestContext) => Promise<T>) => Promise<T>;
+
+export class OfficeWorkbookAdapter implements WorkbookAdapter {
+  readonly kind = "office" as const;
+  readonly label = "Excel Office.js host";
+  readonly #run: ExcelBatchRunner;
+
+  constructor(run?: ExcelBatchRunner) {
+    this.#run = run ?? ((batch) => Excel.run(batch));
+  }
+
+  async getWorkbookContext(options: WorkbookContextOptions): Promise<WorkbookContextResult> {
+    return this.#run(async (context) => {
+      const workbook = context.workbook;
+      const activeSheet = workbook.worksheets.getActiveWorksheet();
+      const worksheets = workbook.worksheets;
+      const selection = options.includeSelection ? workbook.getSelectedRange() : undefined;
+      const workbookNames = options.includeObjects ? workbook.names : undefined;
+
+      workbook.load("name");
+      activeSheet.load("name");
+      worksheets.load("items/id,items/name,items/position,items/visibility");
+      selection?.load("address");
+      workbookNames?.load("items/name,items/scope,items/type");
+      await context.sync();
+
+      const sheetMetadata = worksheets.items.map((sheet) => {
+        const usedRange = sheet.getUsedRangeOrNullObject();
+        usedRange.load("address,rowCount,columnCount,isNullObject");
+        if (!options.includeObjects) return { sheet, usedRange };
+
+        const tables = sheet.tables;
+        const charts = sheet.charts;
+        const pivotTables = sheet.pivotTables;
+        const namedItems = sheet.names;
+        tables.load("items/id,items/name");
+        charts.load("items/id,items/name,items/chartType");
+        pivotTables.load("items/id,items/name");
+        namedItems.load("items/name,items/scope,items/type");
+        return { sheet, usedRange, tables, charts, pivotTables, namedItems };
+      });
+      await context.sync();
+
+      const objects = options.includeObjects
+        ? {
+            tables: sheetMetadata.flatMap(({ sheet, tables }) =>
+              (tables?.items ?? []).map((table) => ({
+                id: table.id,
+                name: table.name,
+                sheet: sheet.name,
+              })),
+            ),
+            charts: sheetMetadata.flatMap(({ sheet, charts }) =>
+              (charts?.items ?? []).map((chart) => ({
+                id: chart.id,
+                name: chart.name,
+                sheet: sheet.name,
+                type: String(chart.chartType),
+              })),
+            ),
+            pivotTables: sheetMetadata.flatMap(({ sheet, pivotTables }) =>
+              (pivotTables?.items ?? []).map((pivotTable) => ({
+                id: pivotTable.id,
+                name: pivotTable.name,
+                sheet: sheet.name,
+              })),
+            ),
+            namedRanges: [
+              ...(workbookNames?.items ?? [])
+                .filter((item) => String(item.type) === "Range")
+                .map((item) => ({ name: item.name, scope: String(item.scope) })),
+              ...sheetMetadata.flatMap(({ sheet, namedItems }) =>
+                (namedItems?.items ?? [])
+                  .filter((item) => String(item.type) === "Range")
+                  .map((item) => ({
+                    name: item.name,
+                    scope: String(item.scope),
+                    sheet: sheet.name,
+                  })),
+              ),
+            ],
+          }
+        : {};
+
+      return {
+        workbook: workbook.name,
+        activeSheet: activeSheet.name,
+        ...(selection === undefined
+          ? {}
+          : {
+              selection: {
+                sheet: activeSheet.name,
+                address: localAddress(selection.address),
+              },
+            }),
+        sheets: sheetMetadata.map(({ sheet, usedRange }) => ({
+          id: sheet.id,
+          name: sheet.name,
+          position: sheet.position,
+          visibility: String(sheet.visibility),
+          usedRange: usedRange.isNullObject
+            ? null
+            : {
+                address: localAddress(usedRange.address),
+                rowCount: usedRange.rowCount,
+                columnCount: usedRange.columnCount,
+              },
+        })),
+        ...objects,
+      };
+    });
+  }
+
+  async getSelection(): Promise<SelectionResult> {
+    return this.#run(async (context) => {
+      const workbook = context.workbook;
+      const selection = workbook.getSelectedRange();
+      const worksheet = selection.worksheet;
+      if (
+        typeof selection.getSpecialCellsOrNullObject !== "function" ||
+        (typeof Office !== "undefined" &&
+          !Office.context.requirements.isSetSupported("ExcelApi", "1.9"))
+      ) {
+        throw new ExcelAdapterCapabilityError(
+          "Exact formula detection for get_selection requires ExcelApi 1.9",
+        );
+      }
+      const formulaAreas = selection.getSpecialCellsOrNullObject("Formulas");
+      const format = selection.format;
+
+      workbook.load("name");
+      worksheet.load("name");
+      selection.load(
+        "address,rowIndex,columnIndex,rowCount,columnCount,values,formulas,numberFormat",
+      );
+      formulaAreas.load("isNullObject");
+      loadRangeFormatting(format);
+      await context.sync();
+
+      let formulaRanges: readonly Excel.Range[] = [];
+      if (!formulaAreas.isNullObject) {
+        formulaAreas.areas.load(
+          "items/rowIndex,items/columnIndex,items/rowCount,items/columnCount",
+        );
+        await context.sync();
+        formulaRanges = formulaAreas.areas.items;
+      }
+
+      return {
+        workbook: workbook.name,
+        sheet: worksheet.name,
+        address: localAddress(selection.address),
+        rowCount: selection.rowCount,
+        columnCount: selection.columnCount,
+        values: cloneMatrix(selection.values),
+        formulas: exactFormulaMatrix(selection, formulaRanges),
+        numberFormats: cloneMatrix(selection.numberFormat),
+        formatting: readRangeFormatting(format),
+      };
+    });
+  }
+
+  async getRange(input: GetRangeInput): Promise<GetRangeResult> {
+    const target = parseRangeAddress(input.range);
+    const included = new Set(input.include);
+    return this.#run(async (context) => {
+      const workbook = context.workbook;
+      const worksheet = workbook.worksheets.getItem(input.sheet);
+      const range = worksheet.getRange(target.address);
+      const loadProperties = ["address", "rowIndex", "columnIndex", "rowCount", "columnCount"];
+      if (included.has("values")) loadProperties.push("values");
+      if (included.has("formulas")) loadProperties.push("formulas");
+      if (included.has("number_formats")) loadProperties.push("numberFormat");
+
+      const formulaAreas = included.has("formulas") ? exactFormulaAreas(range) : undefined;
+      const formatting = included.has("formatting")
+        ? Array.from({ length: target.rowCount }, (_, row) =>
+            Array.from(
+              { length: target.columnCount },
+              (_, column) => range.getCell(row, column).format,
+            ),
+          )
+        : undefined;
+      workbook.load("name");
+      worksheet.load("id,name");
+      range.load(loadProperties.join(","));
+      formulaAreas?.load("isNullObject");
+      for (const row of formatting ?? []) {
+        for (const format of row) loadRangeFormatting(format);
+      }
+      await context.sync();
+
+      let formulaRanges: readonly Excel.Range[] = [];
+      if (formulaAreas && !formulaAreas.isNullObject) {
+        formulaAreas.areas.load(
+          "items/rowIndex,items/columnIndex,items/rowCount,items/columnCount",
+        );
+        await context.sync();
+        formulaRanges = formulaAreas.areas.items;
+      }
+
+      return {
+        workbook: workbook.name,
+        sheet: worksheet.name,
+        sheetId: worksheet.id,
+        address: localAddress(range.address),
+        rowCount: range.rowCount,
+        columnCount: range.columnCount,
+        include: [...input.include],
+        ...(included.has("values") ? { values: cloneMatrix(range.values) } : {}),
+        ...(included.has("formulas") ? { formulas: exactFormulaMatrix(range, formulaRanges) } : {}),
+        ...(included.has("number_formats")
+          ? { numberFormats: cloneMatrix(range.numberFormat) }
+          : {}),
+        ...(formatting
+          ? { formatting: formatting.map((row) => row.map(readRangeFormatting)) }
+          : {}),
+      };
+    });
+  }
+
+  async setRange(input: SetRangeInput): Promise<SetRangeResult> {
+    const plan = prepareSetRange(input);
+    return this.#run(async (context) => {
+      const worksheet = context.workbook.worksheets.getItem(plan.sheet);
+      const range = worksheet.getRange(plan.address);
+
+      if (plan.values) range.values = plan.values;
+      if (plan.formulas) {
+        if (plan.formulaCells === plan.rowCount * plan.columnCount) {
+          range.formulas = plan.formulas as string[][];
+        } else {
+          for (let row = 0; row < plan.rowCount; row += 1) {
+            for (let column = 0; column < plan.columnCount; column += 1) {
+              const formula = plan.formulas[row]?.[column];
+              if (formula !== null && formula !== undefined) {
+                range.getCell(row, column).formulas = [[formula]];
+              }
+            }
+          }
+        }
+      }
+      if (plan.numberFormats) range.numberFormat = plan.numberFormats;
+
+      await context.sync();
+      return {
+        sheet: plan.sheet,
+        address: plan.address,
+        rowCount: plan.rowCount,
+        columnCount: plan.columnCount,
+        valueCells: plan.valueCells,
+        formulaCells: plan.formulaCells,
+        numberFormatCells: plan.numberFormats === undefined ? 0 : plan.rowCount * plan.columnCount,
+      };
+    });
+  }
+}
+
+interface SetRangePlan {
+  readonly sheet: string;
+  readonly address: string;
+  readonly rowCount: number;
+  readonly columnCount: number;
+  readonly values?: PrimitiveCellValue[][];
+  readonly formulas?: (string | null)[][];
+  readonly numberFormats?: string[][];
+  readonly valueCells: number;
+  readonly formulaCells: number;
+}
+
+export function validateSetRangeInput(input: SetRangeInput): void {
+  prepareSetRange(input);
+}
+
+function prepareSetRange(input: SetRangeInput): SetRangePlan {
+  if (typeof input.sheet !== "string" || input.sheet.trim().length === 0) {
+    throw new ExcelAdapterInputError("sheet must be a non-empty name");
+  }
+  const target = parseRangeAddress(input.range);
+  if (input.values === undefined && input.formulas === undefined) {
+    throw new ExcelAdapterInputError("set_range requires values or formulas");
+  }
+
+  const values =
+    input.values === undefined
+      ? undefined
+      : validateValues(input.values, target.rowCount, target.columnCount);
+  const formulas =
+    input.formulas === undefined
+      ? undefined
+      : validateFormulas(input.formulas, target.rowCount, target.columnCount, values !== undefined);
+  const numberFormats =
+    input.numberFormats === undefined
+      ? undefined
+      : validateNumberFormats(input.numberFormats, target.rowCount, target.columnCount);
+  let formulaCells = 0;
+  for (const row of formulas ?? []) {
+    for (const formula of row) if (formula !== null) formulaCells += 1;
+  }
+
+  return {
+    sheet: input.sheet,
+    address: target.address,
+    rowCount: target.rowCount,
+    columnCount: target.columnCount,
+    ...(values === undefined ? {} : { values }),
+    ...(formulas === undefined ? {} : { formulas }),
+    ...(numberFormats === undefined ? {} : { numberFormats }),
+    valueCells: values === undefined ? 0 : target.rowCount * target.columnCount - formulaCells,
+    formulaCells,
+  };
+}
+
+function validateNumberFormats(
+  matrix: NumberFormatMatrix,
+  rows: number,
+  columns: number,
+): string[][] {
+  validateMatrixShape("number_formats", matrix, rows, columns);
+  return matrix.map((row, rowIndex) =>
+    row.map((format, columnIndex) => {
+      if (typeof format !== "string" || format.length > 1024) {
+        throw new ExcelAdapterInputError(
+          `number_formats[${rowIndex}][${columnIndex}] must be a string of at most 1024 characters`,
+        );
+      }
+      return format;
+    }),
+  );
+}
+
+function validateValues(
+  matrix: ValueMatrix,
+  rows: number,
+  columns: number,
+): PrimitiveCellValue[][] {
+  validateMatrixShape("values", matrix, rows, columns);
+  return matrix.map((row, rowIndex) =>
+    row.map((value, columnIndex) => {
+      if (
+        value !== null &&
+        typeof value !== "string" &&
+        typeof value !== "number" &&
+        typeof value !== "boolean"
+      ) {
+        throw new ExcelAdapterInputError(
+          `values[${rowIndex}][${columnIndex}] is not a primitive cell value`,
+        );
+      }
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        throw new ExcelAdapterInputError(
+          `values[${rowIndex}][${columnIndex}] must be a finite number`,
+        );
+      }
+      return escapeFormulaLikeLiteral(value);
+    }),
+  );
+}
+
+function validateFormulas(
+  matrix: FormulaMatrix,
+  rows: number,
+  columns: number,
+  hasValues: boolean,
+): (string | null)[][] {
+  validateMatrixShape("formulas", matrix, rows, columns);
+  return matrix.map((row, rowIndex) =>
+    row.map((formula, columnIndex) => {
+      if (formula === null) {
+        if (!hasValues) {
+          throw new ExcelAdapterInputError(
+            `formulas[${rowIndex}][${columnIndex}] is null without a matching values matrix`,
+          );
+        }
+        return null;
+      }
+      if (typeof formula !== "string" || !formula.startsWith("=")) {
+        throw new ExcelAdapterInputError(
+          `formulas[${rowIndex}][${columnIndex}] must start with = or be null`,
+        );
+      }
+      return formula;
+    }),
+  );
+}
+
+function validateMatrixShape(
+  name: string,
+  matrix: readonly (readonly unknown[])[],
+  rows: number,
+  columns: number,
+): void {
+  if (!Array.isArray(matrix) || matrix.length !== rows) {
+    throw new ExcelAdapterInputError(`${name} must contain exactly ${rows} rows`);
+  }
+  for (let row = 0; row < matrix.length; row += 1) {
+    if (!Array.isArray(matrix[row]) || matrix[row]?.length !== columns) {
+      throw new ExcelAdapterInputError(`${name}[${row}] must contain exactly ${columns} columns`);
+    }
+  }
+}
+
+/**
+ * Range.values treats leading +, - and = as formulas and consumes a leading
+ * apostrophe as its text-prefix. Prefixing either case with one apostrophe
+ * preserves the caller's exact literal and is verified again in G1.
+ */
+function escapeFormulaLikeLiteral(value: PrimitiveCellValue): PrimitiveCellValue {
+  return typeof value === "string" && /^['+=-]/.test(value) ? `'${value}` : value;
+}
+
+function localAddress(address: string): string {
+  const separator = address.lastIndexOf("!");
+  return separator < 0 ? address : address.slice(separator + 1);
+}
+
+function cloneMatrix<T>(matrix: readonly (readonly T[])[]): T[][] {
+  return matrix.map((row) => [...row]);
+}
+
+function exactFormulaAreas(range: Excel.Range): Excel.RangeAreas {
+  if (
+    typeof range.getSpecialCellsOrNullObject !== "function" ||
+    (typeof Office !== "undefined" &&
+      !Office.context.requirements.isSetSupported("ExcelApi", "1.9"))
+  ) {
+    throw new ExcelAdapterCapabilityError("Exact formula detection requires ExcelApi 1.9");
+  }
+  return range.getSpecialCellsOrNullObject("Formulas");
+}
+
+function loadRangeFormatting(format: Excel.RangeFormat): void {
+  format.load("horizontalAlignment,verticalAlignment,wrapText");
+  format.font.load("name,size,bold,italic,underline,color");
+  format.fill.load("color");
+}
+
+function readRangeFormatting(format: Excel.RangeFormat): RangeFormatting {
+  return {
+    font: {
+      name: nullableString(format.font.name),
+      size: nullableNumber(format.font.size),
+      bold: nullableBoolean(format.font.bold),
+      italic: nullableBoolean(format.font.italic),
+      underline: nullableString(format.font.underline),
+      color: nullableString(format.font.color),
+    },
+    fill: { color: nullableString(format.fill.color) },
+    horizontalAlignment: nullableString(format.horizontalAlignment),
+    verticalAlignment: nullableString(format.verticalAlignment),
+    wrapText: nullableBoolean(format.wrapText),
+  };
+}
+
+function nullableString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function nullableNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function nullableBoolean(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+
+function exactFormulaMatrix(
+  selection: Excel.Range,
+  formulaRanges: readonly Excel.Range[],
+): (string | null)[][] {
+  const mask = Array.from({ length: selection.rowCount }, () =>
+    Array.from({ length: selection.columnCount }, () => false),
+  );
+  for (const range of formulaRanges) {
+    const firstRow = range.rowIndex - selection.rowIndex;
+    const firstColumn = range.columnIndex - selection.columnIndex;
+    for (let row = firstRow; row < firstRow + range.rowCount; row += 1) {
+      for (let column = firstColumn; column < firstColumn + range.columnCount; column += 1) {
+        const cell = mask[row];
+        if (cell?.[column] === undefined) {
+          throw new Error("Excel returned a formula area outside the selected range");
+        }
+        cell[column] = true;
+      }
+    }
+  }
+  return selection.formulas.map((row, rowIndex) =>
+    row.map((formula, columnIndex) => {
+      if (mask[rowIndex]?.[columnIndex] !== true) return null;
+      if (typeof formula !== "string" || !formula.startsWith("=")) {
+        throw new Error("Excel returned a formula cell without an A1 formula string");
+      }
+      return formula;
+    }),
+  );
+}

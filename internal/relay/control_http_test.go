@@ -20,6 +20,14 @@ type fakeControlBackend struct {
 	submit      []CommandSubmission
 	validateErr error
 	result      []byte
+	status      []byte
+	statusErr   error
+}
+
+func (backend *fakeControlBackend) OperationStatus(context.Context, OperationID) ([]byte, error) {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	return append([]byte(nil), backend.status...), backend.statusErr
 }
 
 func (backend *fakeControlBackend) ListSessions(context.Context) ([]ControlSession, error) {
@@ -193,6 +201,39 @@ func TestControlHTTPMapsExpiredCommandToGatewayTimeout(t *testing.T) {
 	}
 }
 
+func TestControlHTTPReadsAuthenticatedDurableOperationStatus(t *testing.T) {
+	backend := &fakeControlBackend{status: []byte(`{"operation_id":"operation-a","session":"session-a","tool":"set_range","execution_state":"succeeded","mutation_outcome":"applied","recovery":{"state":"ready","snapshot_id":"snapshot-a","restore_token":"signed-restore"},"retry_safe":false,"result_available":true,"result_expired":false,"result":{"success":true}}`)}
+	handler := testControlHandler(t, backend)
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, controlRequest(http.MethodGet, OperationsPath+"/operation-a", ""))
+	if response.Code != http.StatusOK || protocol.ValidateOperationStatus(response.Body.Bytes()) != nil || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("operation status = %d headers=%v body=%q", response.Code, response.Header(), response.Body.String())
+	}
+
+	backend.statusErr = ErrTransportNotFound
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, controlRequest(http.MethodGet, OperationsPath+"/missing", ""))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("missing operation = %d body=%q", response.Code, response.Body.String())
+	}
+
+	for name, request := range map[string]*http.Request{
+		"unauthenticated": httptest.NewRequest(http.MethodGet, OperationsPath+"/operation-a", nil),
+		"nested id":       controlRequest(http.MethodGet, OperationsPath+"/operation-a/extra", ""),
+		"query":           controlRequest(http.MethodGet, OperationsPath+"/operation-a?fresh=true", ""),
+		"wrong method":    controlRequest(http.MethodPost, OperationsPath+"/operation-a", ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code < 400 {
+				t.Fatalf("invalid operation request = %d body=%q", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
 func TestControlHTTPAcceptsOnlyExplicitCorrelatedCommandTargets(t *testing.T) {
 	backend := &fakeControlBackend{sessions: []ControlSession{
 		{Session: "session-a", Name: "A.xlsx", ActiveSheet: "Sheet1"},
@@ -288,6 +329,10 @@ func (controlBackendFunc) ListSessions(context.Context) ([]ControlSession, error
 
 func (controlBackendFunc) ValidateSession(context.Context, SessionID) (ControlSession, error) {
 	return ControlSession{}, ErrTransportNotFound
+}
+
+func (controlBackendFunc) OperationStatus(context.Context, OperationID) ([]byte, error) {
+	return nil, ErrTransportNotFound
 }
 
 func (backend controlBackendFunc) SubmitCommand(ctx context.Context, submission CommandSubmission) ([]byte, error) {

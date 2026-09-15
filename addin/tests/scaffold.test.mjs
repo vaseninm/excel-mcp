@@ -23,10 +23,10 @@ test("manifest identifies a Workbook taskpane with the actual HTTPS entry", asyn
   assert.ok(await read(url.pathname.slice(1)));
 });
 
-test("taskpane offers pairing only, with no workbook access or runtime providers", async () => {
+test("taskpane offers pairing and publishes only the recovery-gated mutation slice", async () => {
   const html = await read("taskpane.html");
   assert.match(html, /id="pairing-status" role="status">Не подключено/);
-  assert.match(html, /не читает содержимое и не изменяет книгу/);
+  assert.match(html, /ничего не читает и не изменяет автоматически/);
   assert.match(html, /id="relay-status" role="status"/);
   assert.match(html, /https:\/\/appsforoffice.microsoft.com\/lib\/1\/hosted\/office.js/);
 
@@ -50,6 +50,10 @@ test("taskpane offers pairing only, with no workbook access or runtime providers
   assert.match(main, /import "\.\/taskpane.css"/);
   assert.match(main, /PairingController/);
   assert.match(main, /AddinTransport/);
+  assert.match(main, /createReadHandlers/);
+  assert.match(main, /createSetRangeHandler/);
+  assert.match(main, /createRestoreOperationHandler/);
+  assert.match(main, /HostVerifiedSetRangeRestorer/);
 
   const packageJson = JSON.parse(await read("package.json"));
   assert.deepEqual(packageJson.dependencies, {

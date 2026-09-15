@@ -60,22 +60,22 @@
 - [x] 6.2 Адаптировать MIT SSE reconnect/heartbeat/acknowledgement pattern: удерживать terminal mutation result до durable ACK relay, при reconnect повторять result POST, но не execution; покрыть stale/replayed delivery tests.
 - [x] 6.3 Реализовать явный dispatcher с boundary validation, последовательным исполнением MCP mutations одной workbook, сериализуемыми result envelopes и normalized errors.
 - [x] 6.4 Реализовать регистрацию независимой workbook session с именем книги и активным листом.
-- [ ] 6.5 Перенести и адаптировать разрешенный `OfficeWorkbookAdapter`, A1 utilities и formula-safe `set_range` foundation.
-- [ ] 6.6 Реализовать минимальные handlers `get_workbook_context`, `get_selection` и small-range formula-safe `set_range`; не публиковать исполняющую запись до готовности 6.7–6.8.
-- [ ] 6.7 Реализовать минимальный typed snapshot и `restore_operation` для констант/scalar formulas и number format, регистрацию snapshot/token до mutation и footprint baseline без computed values по решению 13.
-- [ ] 6.8 Подключить recovery states к success/error/status, безопасное завершение pending sync, проверку partial-failure baseline и restart-safe key/session semantics.
-- [ ] 6.9 Подготовить test-only fault injection для потери result и ошибки после value sync до formatting; она не должна публиковаться как production endpoint.
-- [ ] 6.10 Пройти gate G1 в Excel for Mac: два клиента/две книги, B10 с исходной `=A1`, запись и rollback, потеря ответа без второй mutation, partial failure с restore и restart только relay со старым token. Зафиксировать evidence/versions и не расширять API до прохождения gate.
+- [x] 6.5 Перенести и адаптировать разрешенный `OfficeWorkbookAdapter`, A1 utilities и formula-safe `set_range` foundation.
+- [x] 6.6 Реализовать минимальные handlers `get_workbook_context`, `get_selection` и small-range formula-safe `set_range`; не публиковать исполняющую запись до готовности 6.7–6.8.
+- [x] 6.7 Реализовать минимальный typed snapshot и `restore_operation` для констант/scalar formulas и number format, регистрацию snapshot/token до mutation и footprint baseline без computed values по решению 13.
+- [x] 6.8 Подключить recovery states к success/error/status, безопасное завершение pending sync, проверку partial-failure baseline и restart-safe key/session semantics.
+- [x] 6.9 Подготовить test-only fault injection для потери result и ошибки после value sync до formatting; она не должна публиковаться как production endpoint.
+- [x] 6.10 Пройти gate G1 в Excel for Mac: два клиента/две книги, B10 с исходной `=A1`, запись и rollback, потеря ответа без второй mutation, partial failure с restore и restart только relay со старым token. Зафиксировать evidence/versions и не расширять API до прохождения gate.
 
 Разделы 7–12 расширяют прошедший G1 slice. При провале G1 разрешены диагностика и согласованные исправления slice, но не расширение API. Раздел 10 обобщает уже реализованный минимальный rollback, а не откладывает его до конца.
 
 ## 7. Чтение контекста и диапазонов
 
-- [ ] 7.1 Реализовать компактный `get_workbook_context` с sheets/used ranges и optional tables/charts/pivots/named ranges без cell dump.
-- [ ] 7.2 Расширить `get_selection` до values, formulas, number formats и ключевого formatting metadata, всегда читая live selection.
-- [ ] 7.3 Реализовать `get_range` с selective include, проверкой диапазона и сохранением прямоугольной формы данных.
-- [ ] 7.4 Реализовать двумерное cell/byte-limited pagination с absolute chunk address, original range, `truncated` и `next_cursor`, проверяя размер полного сериализованного ответа.
-- [ ] 7.5 Добавить optional CSV representation для больших value-only ranges с тем же continuation contract.
+- [x] 7.1 Реализовать компактный `get_workbook_context` с sheets/used ranges и optional tables/charts/pivots/named ranges без cell dump.
+- [x] 7.2 Расширить `get_selection` до values, formulas, number formats и ключевого formatting metadata, всегда читая live selection.
+- [x] 7.3 Реализовать `get_range` с selective include, проверкой диапазона и сохранением прямоугольной формы данных.
+- [x] 7.4 Реализовать двумерное cell/byte-limited pagination с absolute chunk address, original range, `truncated` и `next_cursor`, проверяя размер полного сериализованного ответа.
+- [x] 7.5 Добавить optional CSV representation для больших value-only ranges с тем же continuation contract.
 - [ ] 7.6 Реализовать `find` по value, formula, sheet, named range, table, chart, format и error с ограниченными результатами без silent truncation.
 - [ ] 7.7 Реализовать `inspect_formula` с formula/value и capability-aware precedents/dependents response.
 - [ ] 7.8 Добавить end-to-end performance harness для small range и selection без flaky микробенчмарков Go-only слоя.

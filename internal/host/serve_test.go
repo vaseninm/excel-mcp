@@ -32,9 +32,10 @@ import (
 func TestServeRuntimeComposesHTTPSRelayAndAssets(t *testing.T) {
 	serverTLS, clientTLS := hostTestTLS(t)
 	secret := hostTestPairingSecret(0x31)
+	state := hostTestState(t)
 	runtime, err := NewServeRuntime(ServeConfig{
 		Address:        "127.0.0.1:0",
-		StateDirectory: filepath.Join(t.TempDir(), "state"),
+		StateDirectory: state,
 		TLSConfig:      serverTLS,
 		Assets: fstest.MapFS{
 			"taskpane.html":       {Data: []byte("<html>taskpane</html>")},
@@ -113,6 +114,30 @@ func TestServeRuntimeComposesHTTPSRelayAndAssets(t *testing.T) {
 		t.Fatalf("session listing = status %d body %+v", response.StatusCode, listing)
 	}
 
+	request, err = http.NewRequest(http.MethodPost, baseURL+relay.RegistrationsPath, bytes.NewBufferString(`{"version":"1.0.0","connection_id":"addin-1","name":"model.xlsx","active_sheet":"Revenue"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+secret)
+	request.Header.Set("Content-Type", "application/json")
+	response, err = client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var workbookRegistration struct {
+		Version          string `json:"version"`
+		Session          string `json:"session"`
+		ResumeCredential string `json:"resume_credential"`
+		ConnectionID     string `json:"connection_id"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&workbookRegistration); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || workbookRegistration.Version != "1.0.0" || workbookRegistration.Session == "" || workbookRegistration.ResumeCredential == "" || workbookRegistration.ConnectionID != "addin-1" {
+		t.Fatalf("workbook registration = status %d body %+v", response.StatusCode, workbookRegistration)
+	}
+
 	request, err = http.NewRequest(http.MethodPost, baseURL+relay.ClientsPath, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -139,14 +164,29 @@ func TestServeRuntimeComposesHTTPSRelayAndAssets(t *testing.T) {
 	if err := runtime.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := runtime.keyring.Sign([]byte("after shutdown")); !errors.Is(err, auth.ErrSigningKeyUnavailable) {
+		t.Fatalf("sign after shutdown error = %v", err)
+	}
 	if err := runtime.Shutdown(ctx); err != nil {
 		t.Fatalf("repeated Shutdown error = %v", err)
 	}
 }
 
-func TestServeRuntimeLocksStateAndPersistsPairing(t *testing.T) {
+func TestServeRuntimeFailsClosedWithoutInitializedRestoreKeyring(t *testing.T) {
 	serverTLS, _ := hostTestTLS(t)
 	state := filepath.Join(t.TempDir(), "state")
+	config := ServeConfig{Address: "127.0.0.1:0", StateDirectory: state, TLSConfig: serverTLS, Assets: hostTestAssets()}
+	if _, err := NewServeRuntime(config); !errors.Is(err, auth.ErrKeyringStateMissing) {
+		t.Fatalf("missing keyring error = %v", err)
+	}
+	if _, err := NewServeRuntime(config); errors.Is(err, ErrServeAlreadyRunning) {
+		t.Fatalf("failed startup retained state lock: %v", err)
+	}
+}
+
+func TestServeRuntimeLocksStateAndPersistsPairing(t *testing.T) {
+	serverTLS, _ := hostTestTLS(t)
+	state := hostTestState(t)
 	config := ServeConfig{Address: "127.0.0.1:0", StateDirectory: state, TLSConfig: serverTLS, Assets: hostTestAssets()}
 	first, err := NewServeRuntime(config)
 	if err != nil {
@@ -195,7 +235,7 @@ func TestServeRuntimeRejectsMissingTLSAssetsAndInsecureState(t *testing.T) {
 
 func TestServeRuntimeRunStopsOnContextAndReleasesState(t *testing.T) {
 	serverTLS, _ := hostTestTLS(t)
-	config := ServeConfig{Address: "127.0.0.1:0", StateDirectory: filepath.Join(t.TempDir(), "state"), TLSConfig: serverTLS, Assets: hostTestAssets()}
+	config := ServeConfig{Address: "127.0.0.1:0", StateDirectory: hostTestState(t), TLSConfig: serverTLS, Assets: hostTestAssets()}
 	runtime, err := NewServeRuntime(config)
 	if err != nil {
 		t.Fatal(err)
@@ -226,8 +266,9 @@ func TestServeRuntimeRunStopsOnContextAndReleasesState(t *testing.T) {
 func TestServeRuntimeShutdownClosesActiveSSE(t *testing.T) {
 	serverTLS, clientTLS := hostTestTLS(t)
 	secret := hostTestPairingSecret(0x45)
+	state := hostTestState(t)
 	runtime, err := NewServeRuntime(ServeConfig{
-		Address: "127.0.0.1:0", StateDirectory: filepath.Join(t.TempDir(), "state"),
+		Address: "127.0.0.1:0", StateDirectory: state,
 		TLSConfig: serverTLS, Assets: hostTestAssets(), PairingSecret: secret,
 	})
 	if err != nil {
@@ -266,7 +307,7 @@ func TestServeRuntimeShutdownClosesActiveSSE(t *testing.T) {
 
 func TestServeRuntimeForcedShutdownStillReleasesStateLock(t *testing.T) {
 	serverTLS, clientTLS := hostTestTLS(t)
-	state := filepath.Join(t.TempDir(), "state")
+	state := hostTestState(t)
 	assets := &blockingAssets{
 		entered: make(chan struct{}),
 		release: make(chan struct{}),
@@ -353,6 +394,17 @@ func (blockingAssetInfo) Sys() any           { return nil }
 
 func hostTestAssets() fstest.MapFS {
 	return fstest.MapFS{"taskpane.html": {Data: []byte("taskpane")}}
+}
+
+func hostTestState(t *testing.T) string {
+	t.Helper()
+	state := filepath.Join(t.TempDir(), "state")
+	keyring, err := auth.InitializeKeyring(auth.KeyringConfig{Directory: filepath.Join(state, "recovery")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyring.Close()
+	return state
 }
 
 func hostTestPairingSecret(value byte) string {

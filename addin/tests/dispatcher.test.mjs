@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadBridgeModule } from "./helpers/load-module.mjs";
 
-const { Dispatcher, NormalizedError, UncorrelatableCommandError } = await loadBridgeModule(
-  "src/bridge/dispatcher.ts",
-);
+const { Dispatcher, NormalizedError, readSuccessEnvelopeByteLength, UncorrelatableCommandError } =
+  await loadBridgeModule("src/bridge/dispatcher.ts");
 
 function command(overrides = {}) {
   return {
@@ -38,10 +37,14 @@ test("a valid read is answered with a correlated success envelope", async () => 
     get_selection: async (context) => {
       assert.equal(context.session, "session-a");
       assert.equal(context.operationId, undefined);
+      assert.equal(context.requestId, "request-1");
+      assert.equal(context.nonce, "nonce-1");
+      assert.equal(context.deliveryId, "delivery-1");
+      assert.equal(context.connectionId, "addin-1");
       return { result: { address: "B2:B9" } };
     },
   });
-  const result = await dispatcher.dispatch(command());
+  const result = await dispatcher.dispatch(command(), { connectionId: "addin-1" });
   assert.deepEqual(result, {
     version: "1.0.0",
     id: "request-1",
@@ -51,6 +54,20 @@ test("a valid read is answered with a correlated success envelope", async () => 
     ok: true,
     result: { address: "B2:B9" },
   });
+  assert.equal(
+    readSuccessEnvelopeByteLength(
+      {
+        session: "session-a",
+        tool: "get_selection",
+        args: {},
+        requestId: "request-1",
+        nonce: "nonce-1",
+        deliveryId: "delivery-1",
+      },
+      { address: "B2:B9" },
+    ),
+    Buffer.byteLength(JSON.stringify(result)),
+  );
 });
 
 test("a mutation success carries outcome, recovery and no retry permission", async () => {
@@ -70,6 +87,17 @@ test("a mutation success carries outcome, recovery and no retry permission", asy
   assert.equal(result.mutation_outcome, "applied");
   assert.equal(result.retry_safe, false);
   assert.deepEqual(result.recovery, { state: "unavailable", reason: "no snapshot" });
+});
+
+test("a mutation without recovery metadata uses the stable no-recovery reason", async () => {
+  const dispatcher = new Dispatcher({
+    set_range: async () => ({ result: { sheet: "Revenue", address: "B10" } }),
+  });
+  const result = await dispatcher.dispatch(writeCommand());
+  assert.deepEqual(result.recovery, {
+    state: "unavailable",
+    reason: "recovery_not_supported",
+  });
 });
 
 test("a preview is a success that never claims the workbook changed", async () => {
@@ -134,7 +162,7 @@ test("a command without usable correlation cannot be answered at all", async () 
   }
 });
 
-test("an unexpected throw during a mutation reports an unknown outcome", async () => {
+test("an unexpected throw is terminal while its mutation outcome remains unknown", async () => {
   const dispatcher = new Dispatcher({
     set_range: async () => {
       throw new TypeError("Office.js exploded");
@@ -144,7 +172,7 @@ test("an unexpected throw during a mutation reports an unknown outcome", async (
   assert.equal(result.ok, false);
   assert.equal(result.error.code, "OFFICEJS_ERROR");
   // A thrown error is not proof that the workbook is unchanged.
-  assert.equal(result.execution_state, "unknown");
+  assert.equal(result.execution_state, "failed");
   assert.equal(result.mutation_outcome, "unknown");
   assert.equal(result.retry_safe, false);
   assert.ok(!JSON.stringify(result).includes("at Object"), "no stack trace is forwarded");
@@ -166,14 +194,14 @@ test("a handler that proves nothing was applied may say so", async () => {
   assert.equal(result.retry_safe, false, "a failed mutation is never automatically retryable");
 });
 
-test("a normalized error without a proven outcome stays unknown", async () => {
+test("a normalized error without a proven outcome is terminal but keeps an unknown outcome", async () => {
   const dispatcher = new Dispatcher({
     set_range: async () => {
       throw new NormalizedError("OFFICEJS_ERROR", "sync failed midway");
     },
   });
   const result = await dispatcher.dispatch(writeCommand());
-  assert.equal(result.execution_state, "unknown");
+  assert.equal(result.execution_state, "failed");
   assert.equal(result.mutation_outcome, "unknown");
 });
 

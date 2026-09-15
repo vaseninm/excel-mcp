@@ -31,6 +31,16 @@
 
 Taskpane UI, проверки и сопроводительная документация каркаса написаны для этого проекта. OfficeWorkbookAdapter, donor execution handlers, chat UI, LLM orchestration, provider code и donor icons в этом блоке не копируются. Статус исполнения Office.js операций не следует выводить из наличия scaffold.
 
+## Адаптированная основа Excel execution layer
+
+| Исходный путь | Путь в нашем проекте | Что сохранено и изменено |
+| --- | --- | --- |
+| `src/lib/excel/a1.ts` | `addin/src/excel/a1.ts` | Сохранены преобразования A1 row/column; добавлены `$` markers, canonical rectangles, реальные границы A:XFD/1:1048576 и отказ от qualified/unbounded addresses. |
+| `src/lib/adapters/types.ts`, `src/lib/types/workbook.ts` | `addin/src/excel/types.ts` | Граница adapter сокращена до непубличного foundation `setRange`; agent/chat types исключены, transport/session остаются вне Excel layer. |
+| `src/lib/adapters/officeWorkbook.ts` | `addin/src/excel/office-workbook-adapter.ts` | Сохранено строгое разделение native `Range.values`/`Range.formulas`; добавлены размерности матриц, mixed slots, защита буквальных строк с начальными `+`/`-`/`=`/`'` и один batch/sync plan. Handler ещё не опубликован. |
+
+Тесты `addin/tests/excel-adapter.test.mjs` характеризуют как сохранённые идеи донора, так и новые ограничения проекта. Донорский `new Function`, image compositor, preview/chat функции и другие handlers в этот перенос не входят.
+
 ## Уже адаптировано в Go transport/session layer
 
 Go-модели `internal/relay` и `internal/sessions` написаны заново для этого проекта. Они используют `python/excel_mcp/relay.py` из закреплённой MIT-ревизии `henrysouchien/excel-mcp` как поведенческий ориентир для request lifecycle, явной адресации workbook sessions, reconnect grace и replay чтений. Python runtime, FastAPI/gateway/chat code и исходные Python-модули в продукт не включены.
@@ -43,10 +53,8 @@ Go-модели `internal/relay` и `internal/sessions` написаны зан�
 
 Из open-excel:
 
-- `src/lib/adapters/officeWorkbook.ts` — граница Office.js adapter, native values/formulas и сериализация результатов.
-- `src/lib/adapters/types.ts` и `src/lib/types/workbook.ts` — интерфейсы adapter и модели workbook.
-- `src/lib/excel/a1.ts` — адресные утилиты.
 - `src/lib/agent/tools.ts` — структура tool boundary как ориентир; agent runtime не переносится.
+- оставшиеся методы `src/lib/adapters/officeWorkbook.ts` — только по отдельным будущим задачам; небезопасный `new Function` не переносится.
 
 Из henrysouchien/excel-mcp под MIT:
 

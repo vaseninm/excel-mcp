@@ -150,6 +150,64 @@ func TestRealSSEClientDisconnectReconnectAndReplayPolicy(t *testing.T) {
 	}
 }
 
+func TestPartialFailureResultIsDurablyAcceptedAsTerminalWithReadyRecovery(t *testing.T) {
+	registry, clock := newTestRegistry(t, 2)
+	if err := registry.Register(workbook("session-a", "connection-a")); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := relay.NewTransportHTTPHandler(relay.TransportHTTPConfig{
+		Backend:         TransportBackend{Registry: registry},
+		BearerValidator: relay.BearerValidatorFunc(func(_ context.Context, token string) bool { return token == "secret" }),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	correlation := relay.Correlation{
+		RequestID: "request-partial", SessionID: "session-a", Nonce: "nonce-partial",
+		DeliveryID: "delivery-partial", OperationID: "operation-partial",
+	}
+	handle, err := registry.Enqueue(Request{
+		Correlation: correlation, Kind: relay.KindMutation, Tool: "set_range",
+		Arguments: json.RawMessage(`{"operation_id":"operation-partial","sheet":"Sheet1","range":"C10","values":[[123]],"number_formats":[["0.00"]]}`),
+		Payload:   json.RawMessage(`{"version":"1.0.0","id":"request-partial","session":"session-a","tool":"set_range","arguments":{"operation_id":"operation-partial","sheet":"Sheet1","range":"C10","values":[[123]],"number_formats":[["0.00"]]},"nonce":"nonce-partial","delivery_id":"delivery-partial","operation_id":"operation-partial"}`),
+		Recovery:  operations.UnavailableRecovery(operations.RecoveryReasonSnapshotNotRegistered),
+		Deadline:  clock.Now().Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.Next(context.Background(), "session-a", "connection-a"); err != nil {
+		t.Fatal(err)
+	}
+	const token = "restore-v1.payload.signature"
+	if err := registry.RegisterRecoverySnapshot(correlation, "connection-a", "snapshot-partial", token); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterRecoveryBaseline(correlation, "connection-a", "snapshot-partial", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	result := `{"version":"1.0.0","id":"request-partial","session":"session-a","nonce":"nonce-partial","delivery_id":"delivery-partial","operation_id":"operation-partial","ok":false,"error":{"code":"OFFICEJS_ERROR","message":"formatting failed after values sync"},"execution_state":"failed","mutation_outcome":"unknown","recovery":{"state":"ready","snapshot_id":"snapshot-partial","restore_token":"` + token + `"},"retry_safe":false}`
+	request := httptest.NewRequest(http.MethodPost, relay.ResultsPath, strings.NewReader(result))
+	request.Header.Set("Authorization", "Bearer secret")
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("partial failure result status = %d body %q, want 204", response.Code, response.Body.String())
+	}
+	completed, err := handle.Wait(context.Background())
+	if err != nil || protocol.ValidateResult(completed.Payload) != nil {
+		t.Fatalf("partial failure wait = (%s, %v)", completed.Payload, err)
+	}
+	status, err := registry.OperationStatus(correlation.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Record.Dispatch != operations.DispatchTerminal || status.Record.Execution != relay.ExecutionFailed || status.Record.Outcome != relay.MutationUnknown || status.Record.Recovery != (operations.Recovery{State: "ready", SnapshotID: "snapshot-partial", RestoreToken: token}) || !status.ResultAvailable {
+		t.Fatalf("partial failure durable status = %+v", status)
+	}
+}
+
 type liveSSEStream struct {
 	reader *bufio.Reader
 	body   io.ReadCloser
