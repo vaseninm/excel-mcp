@@ -27,6 +27,7 @@ import type {
   InspectFormulaInput,
   NumberFormatMatrix,
   RangeInclude,
+  RecalculateInput,
   SetRangeInput,
   ValueMatrix,
   WorkbookAdapter,
@@ -319,6 +320,46 @@ function setRangeSummary(result: Awaited<ReturnType<WorkbookAdapter["setRange"]>
   return `Updated ${result.address}: ${changes.join(", ")}`;
 }
 
+export function createRecalculateHandler(adapter: WorkbookAdapter): CommandHandler {
+  return async ({ args, operationId }) => {
+    if (!operationId) {
+      throw notApplied("INVALID_ARGUMENTS", "recalculate requires an operation id");
+    }
+    const input: RecalculateInput = { mode: requestedRecalculateMode(args.mode) };
+    let result: Awaited<ReturnType<WorkbookAdapter["recalculate"]>>;
+    try {
+      result = await adapter.recalculate(input);
+    } catch (error) {
+      if (error instanceof ExcelAdapterInputError) {
+        throw notApplied("INVALID_ARGUMENTS", error.message);
+      }
+      if (error instanceof ExcelAdapterCapabilityError) {
+        throw notApplied(error.code, error.message);
+      }
+      throw error;
+    }
+    const response = {
+      success: true,
+      workbook: result.workbook,
+      scope: "workbook",
+      mode: result.mode,
+      sheet_count: result.sheetCount,
+      summary:
+        result.mode === "full"
+          ? `Fully recalculated ${result.workbook} across ${result.sheetCount} sheets`
+          : `Recalculated ${result.workbook} across ${result.sheetCount} sheets`,
+    };
+    assertValid("recalculate result", validateSchema("recalculate_result", response));
+    return {
+      result: response,
+      mutation: {
+        outcome: "applied",
+        recovery: { state: "unavailable", reason: "recalculation_not_reversible" },
+      },
+    };
+  };
+}
+
 export function createRestoreOperationHandler(restorer: SetRangeRestorer): CommandHandler {
   return async ({ args, operationId, session, requestId, nonce, deliveryId, connectionId }) => {
     if (!operationId || !connectionId) {
@@ -366,6 +407,12 @@ function requiredString(value: unknown, name: string): string {
     throw notApplied("INVALID_ARGUMENTS", `${name} must be a non-empty string`);
   }
   return value;
+}
+
+function requestedRecalculateMode(value: unknown): "workbook" | "full" {
+  if (value === undefined || value === "workbook") return "workbook";
+  if (value === "full") return value;
+  throw notApplied("INVALID_ARGUMENTS", "mode must be workbook or full");
 }
 
 function findScope(value: unknown): FindScope {

@@ -860,3 +860,17 @@ export interface SetRangeResult {
   summary: string;
   after: SetRangeAfter;
 }
+/**
+ * Verified workbook-scoped recalculation response produced by Excel's calculation engine.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "recalculate_result".
+ */
+export interface RecalculateResult {
+  success: true;
+  workbook: string;
+  scope: "workbook";
+  mode: "workbook" | "full";
+  sheet_count: number;
+  summary: string;
+}

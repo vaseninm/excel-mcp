@@ -4,7 +4,7 @@
  * 5bd3d3e4d3fd62bd997992b2e0a4003ecfb595eb.
  */
 
-import type { Format, ToolCopyRange } from "../bridge/protocol.generated";
+import type { Format, ToolCopyRange, ToolRecalculate } from "../bridge/protocol.generated";
 
 export type PrimitiveCellValue = string | number | boolean | null;
 export type ValueMatrix = readonly (readonly PrimitiveCellValue[])[];
@@ -68,6 +68,16 @@ export interface CopyRangeResult {
     readonly columnCount: number;
     readonly values: ValueMatrix;
   };
+}
+
+export interface RecalculateInput {
+  readonly mode?: NonNullable<ToolRecalculate["mode"]>;
+}
+
+export interface RecalculateResult {
+  readonly workbook: string;
+  readonly mode: NonNullable<ToolRecalculate["mode"]>;
+  readonly sheetCount: number;
 }
 
 export interface WorkbookContextOptions {
@@ -252,4 +262,5 @@ export interface WorkbookAdapter {
   inspectFormula(input: InspectFormulaInput): Promise<InspectFormulaResult>;
   setRange(input: SetRangeInput): Promise<SetRangeResult>;
   copyRange(input: CopyRangeInput): Promise<CopyRangeResult>;
+  recalculate(input: RecalculateInput): Promise<RecalculateResult>;
 }

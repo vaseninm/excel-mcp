@@ -248,6 +248,32 @@ function fakeCopyExcel() {
   return { run, state };
 }
 
+function fakeCalculationExcel() {
+  const state = { runs: 0, syncs: 0, calculations: [] };
+  const items = ["Inputs", "Forecast", "Hidden"].map((name) => ({
+    id: `sheet-${name.toLowerCase()}`,
+    name,
+    calculate(markAllDirty) {
+      state.calculations.push([name, markAllDirty]);
+    },
+  }));
+  const context = {
+    workbook: {
+      name: "Book.xlsx",
+      load() {},
+      worksheets: { items, load() {} },
+    },
+    async sync() {
+      state.syncs += 1;
+    },
+  };
+  const run = async (batch) => {
+    state.runs += 1;
+    return batch(context);
+  };
+  return { run, state };
+}
+
 test("setRange keeps formula-like values on the values path and escapes Excel coercion", async () => {
   const excel = fakeExcel();
   const adapter = new OfficeWorkbookAdapter(excel.run);
@@ -726,6 +752,56 @@ test("copyRange rejects invalid inputs and unavailable native copy before Excel.
       ExcelAdapterCapabilityError,
     );
     assert.equal(excel.state.runs, 0);
+  } finally {
+    if (previousOffice === undefined) delete globalThis.Office;
+    else globalThis.Office = previousOffice;
+  }
+});
+
+test("recalculate uses the Excel engine for every sheet in only the selected workbook", async () => {
+  for (const [mode, markAllDirty] of [
+    ["workbook", false],
+    ["full", true],
+  ]) {
+    const excel = fakeCalculationExcel();
+    const adapter = new OfficeWorkbookAdapter(excel.run);
+    const result = await adapter.recalculate({ mode });
+    assert.deepEqual(excel.state.calculations, [
+      ["Inputs", markAllDirty],
+      ["Forecast", markAllDirty],
+      ["Hidden", markAllDirty],
+    ]);
+    assert.deepEqual(result, { workbook: "Book.xlsx", mode, sheetCount: 3 });
+    assert.equal(excel.state.runs, 1);
+    assert.equal(excel.state.syncs, 2, "sheet discovery completes before calculation is synced");
+  }
+});
+
+test("recalculate defaults to workbook mode and rejects unsupported execution before Excel.run", async () => {
+  const excel = fakeCalculationExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.recalculate({});
+  assert.equal(result.mode, "workbook");
+  assert.ok(excel.state.calculations.every(([, markAllDirty]) => markAllDirty === false));
+
+  const invalid = fakeCalculationExcel();
+  await assert.rejects(
+    () => new OfficeWorkbookAdapter(invalid.run).recalculate({ mode: "invalid" }),
+    ExcelAdapterInputError,
+  );
+  assert.equal(invalid.state.runs, 0);
+
+  const unsupported = fakeCalculationExcel();
+  const previousOffice = globalThis.Office;
+  globalThis.Office = {
+    context: { requirements: { isSetSupported: () => false } },
+  };
+  try {
+    await assert.rejects(
+      () => new OfficeWorkbookAdapter(unsupported.run).recalculate({ mode: "full" }),
+      ExcelAdapterCapabilityError,
+    );
+    assert.equal(unsupported.state.runs, 0);
   } finally {
     if (previousOffice === undefined) delete globalThis.Office;
     else globalThis.Office = previousOffice;

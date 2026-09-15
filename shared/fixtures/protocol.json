@@ -555,6 +555,32 @@
     }
   },
   {
+    "name": "recalculate result is workbook scoped",
+    "schema": "recalculate_result",
+    "valid": true,
+    "data": {
+      "success": true,
+      "workbook": "Book.xlsx",
+      "scope": "workbook",
+      "mode": "full",
+      "sheet_count": 3,
+      "summary": "Fully recalculated Book.xlsx across 3 sheets"
+    }
+  },
+  {
+    "name": "recalculate result rejects application scope",
+    "schema": "recalculate_result",
+    "valid": false,
+    "data": {
+      "success": true,
+      "workbook": "Book.xlsx",
+      "scope": "application",
+      "mode": "full",
+      "sheet_count": 3,
+      "summary": "Recalculated every open workbook"
+    }
+  },
+  {
     "name": "execute_officejs valid input",
     "schema": "tool_execute_officejs",
     "valid": true,

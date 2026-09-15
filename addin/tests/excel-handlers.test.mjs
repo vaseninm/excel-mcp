@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadBridgeModule } from "./helpers/load-module.mjs";
 
-const { createReadHandlers, createRestoreOperationHandler, createSetRangeHandler } =
-  await loadBridgeModule("src/excel/handlers.ts");
+const {
+  createReadHandlers,
+  createRecalculateHandler,
+  createRestoreOperationHandler,
+  createSetRangeHandler,
+} = await loadBridgeModule("src/excel/handlers.ts");
 const { CursorExpiredError, CursorInvalidError } = await loadBridgeModule("src/excel/cursor.ts");
 const { Dispatcher, NormalizedError } = await loadBridgeModule("src/bridge/dispatcher.ts");
 
@@ -102,6 +106,10 @@ function fakeAdapter() {
               input.values ?? Array.from({ length: rowCount }, () => Array(columnCount).fill(42)),
           },
         };
+      },
+      async recalculate(input) {
+        calls.push(["recalculate", input]);
+        return { workbook: "Book.xlsx", mode: input.mode ?? "workbook", sheetCount: 3 };
       },
     },
   };
@@ -514,6 +522,64 @@ test("formula-safe set handler exists for tests but is absent from the read tabl
     snapshot_id: "snapshot-1",
     restore_token: "restore-v1.payload.signature",
   });
+});
+
+test("recalculate handler returns explicit workbook scope and non-reversible mutation metadata", async () => {
+  const fake = fakeAdapter();
+  const handler = createRecalculateHandler(fake.adapter);
+  const outcome = await handler({
+    args: { mode: "full" },
+    operationId: "op-calc",
+    session: "session-a",
+    tool: "recalculate",
+    requestId: "request-calc",
+    nonce: "nonce-calc",
+    deliveryId: "delivery-calc",
+    connectionId: "addin-1",
+  });
+  assert.deepEqual(fake.calls, [["recalculate", { mode: "full" }]]);
+  assert.deepEqual(outcome, {
+    result: {
+      success: true,
+      workbook: "Book.xlsx",
+      scope: "workbook",
+      mode: "full",
+      sheet_count: 3,
+      summary: "Fully recalculated Book.xlsx across 3 sheets",
+    },
+    mutation: {
+      outcome: "applied",
+      recovery: { state: "unavailable", reason: "recalculation_not_reversible" },
+    },
+  });
+});
+
+test("recalculate handler defaults the mode and rejects invalid requests before the adapter", async () => {
+  const fake = fakeAdapter();
+  const handler = createRecalculateHandler(fake.adapter);
+  const context = {
+    args: {},
+    operationId: "op-calc",
+    session: "session-a",
+    tool: "recalculate",
+    requestId: "request-calc",
+    nonce: "nonce-calc",
+    deliveryId: "delivery-calc",
+    connectionId: "addin-1",
+  };
+  const outcome = await handler(context);
+  assert.equal(outcome.result.mode, "workbook");
+  assert.deepEqual(fake.calls, [["recalculate", { mode: "workbook" }]]);
+
+  await assert.rejects(
+    () => handler({ ...context, args: { mode: "invalid" } }),
+    (error) => error.code === "INVALID_ARGUMENTS" && error.mutationOutcome === "not_applied",
+  );
+  await assert.rejects(
+    () => handler({ ...context, operationId: undefined }),
+    (error) => error.code === "INVALID_ARGUMENTS" && error.mutationOutcome === "not_applied",
+  );
+  assert.equal(fake.calls.length, 1);
 });
 
 test("minimal set handler accepts number formats but still refuses richer formatting", async () => {

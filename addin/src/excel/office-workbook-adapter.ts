@@ -30,6 +30,8 @@ import type {
   NumberFormatMatrix,
   PrimitiveCellValue,
   RangeFormatting,
+  RecalculateInput,
+  RecalculateResult,
   SelectionResult,
   SetRangeInput,
   SetRangeResult,
@@ -571,6 +573,34 @@ export class OfficeWorkbookAdapter implements WorkbookAdapter {
       };
     });
   }
+
+  async recalculate(input: RecalculateInput): Promise<RecalculateResult> {
+    const mode = recalculateMode(input.mode);
+    if (!supportsExcelApi("1.6")) {
+      throw new ExcelAdapterCapabilityError("Workbook recalculation requires ExcelApi 1.6");
+    }
+    return this.#run(async (context) => {
+      const workbook = context.workbook;
+      const worksheets = workbook.worksheets;
+      workbook.load("name");
+      worksheets.load("items/id,items/name");
+      await context.sync();
+
+      for (const worksheet of worksheets.items) worksheet.calculate(mode === "full");
+      await context.sync();
+      return {
+        workbook: workbook.name,
+        mode,
+        sheetCount: worksheets.items.length,
+      };
+    });
+  }
+}
+
+function recalculateMode(value: RecalculateInput["mode"]): RecalculateResult["mode"] {
+  if (value === undefined || value === "workbook") return "workbook";
+  if (value === "full") return value;
+  throw new ExcelAdapterInputError("recalculate mode must be workbook or full");
 }
 
 interface CopyRangePlan {
@@ -851,7 +881,7 @@ function primitiveCellValue(value: unknown): PrimitiveCellValue {
   throw new Error("Excel returned a non-scalar inspect_formula value");
 }
 
-function supportsExcelApi(version: "1.9" | "1.12" | "1.13"): boolean {
+function supportsExcelApi(version: "1.6" | "1.9" | "1.12" | "1.13"): boolean {
   return (
     typeof Office === "undefined" || Office.context.requirements.isSetSupported("ExcelApi", version)
   );

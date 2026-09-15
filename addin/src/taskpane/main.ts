@@ -10,6 +10,7 @@ import { RelayClient } from "../bridge/relay-client";
 import { AddinTransport, type TransportStatus, type WorkbookIdentity } from "../bridge/transport";
 import {
   createReadHandlers,
+  createRecalculateHandler,
   createRestoreOperationHandler,
   createSetRangeHandler,
 } from "../excel/handlers";
@@ -79,6 +80,7 @@ function mount(): void {
     const restorer = new HostVerifiedSetRangeRestorer({ store: recoveryStore, client });
     const handlers = {
       ...createReadHandlers(adapter, client),
+      recalculate: createRecalculateHandler(adapter),
       set_range: createSetRangeHandler(adapter, recovery),
       restore_operation: createRestoreOperationHandler(restorer),
     };

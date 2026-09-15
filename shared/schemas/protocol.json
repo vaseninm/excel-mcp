@@ -4634,6 +4634,46 @@
       ],
       "description": "Verified set_range response with explicit scope and live Excel-computed values."
     },
+    "recalculate_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "success": {
+          "const": true
+        },
+        "workbook": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "const": "workbook"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "workbook",
+            "full"
+          ]
+        },
+        "sheet_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "success",
+        "workbook",
+        "scope",
+        "mode",
+        "sheet_count",
+        "summary"
+      ],
+      "description": "Verified workbook-scoped recalculation response produced by Excel's calculation engine."
+    },
     "preview": {
       "type": "object",
       "additionalProperties": false,
