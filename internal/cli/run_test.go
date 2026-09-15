@@ -19,6 +19,7 @@ import (
 	"excel-mcp/internal/auth"
 	"excel-mcp/internal/host"
 	"excel-mcp/internal/mcpserver"
+	"excel-mcp/internal/perfharness"
 )
 
 type fakeServeProcess struct {
@@ -295,6 +296,74 @@ func TestMCPCommandLoadsCredentialAndRunsOnlyImplementedRegistry(t *testing.T) {
 		serverConfig.Handlers["find"] == nil || serverConfig.Handlers["inspect_formula"] == nil ||
 		serverConfig.Handlers["set_range"] == nil || serverConfig.Handlers["restore_operation"] == nil {
 		t.Fatalf("published handlers = %+v", serverConfig.Handlers)
+	}
+}
+
+func TestPerformanceCommandEmitsJSONAndPassesResolvedOptions(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "excel-live-mcp")
+	var captured perfharness.Config
+	deps := dependencies{
+		userConfigDir: func() (string, error) { return root, nil },
+		executable:    func() (string, error) { return binary, nil },
+		runPerformance: func(_ context.Context, config perfharness.Config) (perfharness.Report, error) {
+			captured = config
+			return perfharness.Report{
+				SchemaVersion: "1.0.0", FunctionalPass: true, TargetsPass: true,
+			}, nil
+		},
+	}
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{
+		"perf", "--session", "session-a", "--sheet", "Data", "--range", "A1:B2",
+	}, &stdout, &stderr, deps)
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("perf = code %d stderr=%q", code, stderr.String())
+	}
+	if captured.Binary != binary || captured.Session != "session-a" || captured.Sheet != "Data" || captured.Range != "A1:B2" ||
+		captured.Warmup != 3 || captured.Samples != 15 || captured.CallTimeout != 35*time.Second {
+		t.Fatalf("performance config = %+v", captured)
+	}
+	if !strings.Contains(stdout.String(), `"schema_version": "1.0.0"`) ||
+		!strings.Contains(stdout.String(), `"functional_pass": true`) {
+		t.Fatalf("performance report = %s", stdout.String())
+	}
+}
+
+func TestPerformanceTargetsAreAdvisoryUnlessEnforced(t *testing.T) {
+	root := t.TempDir()
+	deps := dependencies{
+		userConfigDir: func() (string, error) { return root, nil },
+		executable:    func() (string, error) { return filepath.Join(root, "host"), nil },
+		runPerformance: func(_ context.Context, _ perfharness.Config) (perfharness.Report, error) {
+			return perfharness.Report{SchemaVersion: "1.0.0", FunctionalPass: true}, nil
+		},
+	}
+	base := []string{"perf", "--session", "session-a", "--sheet", "Data", "--range", "A1"}
+	if code := run(context.Background(), base, &bytes.Buffer{}, &bytes.Buffer{}, deps); code != 0 {
+		t.Fatalf("advisory target miss exit = %d", code)
+	}
+	var stderr bytes.Buffer
+	if code := run(context.Background(), append(base, "--enforce-targets"), &bytes.Buffer{}, &stderr, deps); code != 1 ||
+		!strings.Contains(stderr.String(), "latency targets were not met") {
+		t.Fatalf("enforced target miss = %d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestPerformanceCommandRejectsMissingLiveTargetBeforeRunner(t *testing.T) {
+	called := false
+	deps := dependencies{
+		userConfigDir: func() (string, error) { return t.TempDir(), nil },
+		executable:    func() (string, error) { return "/tmp/excel-live-mcp", nil },
+		runPerformance: func(context.Context, perfharness.Config) (perfharness.Report, error) {
+			called = true
+			return perfharness.Report{}, nil
+		},
+	}
+	var stderr bytes.Buffer
+	code := run(context.Background(), []string{"perf", "--sheet", "Data", "--range", "A1"}, &bytes.Buffer{}, &stderr, deps)
+	if code != 2 || called || !strings.Contains(stderr.String(), "--session is required") {
+		t.Fatalf("missing target = code %d called=%v stderr=%q", code, called, stderr.String())
 	}
 }
 

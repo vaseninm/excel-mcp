@@ -26,6 +26,7 @@ import (
 	"excel-mcp/internal/auth"
 	"excel-mcp/internal/host"
 	"excel-mcp/internal/mcpserver"
+	"excel-mcp/internal/perfharness"
 	"excel-mcp/internal/relay"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -49,6 +50,8 @@ type dependencies struct {
 	newServe          func(host.ServeConfig) (serveProcess, error)
 	loadCredential    func(auth.PairingConfig) (pairingCredential, error)
 	newMCPServer      func(mcpserver.ServerConfig) (mcpProcess, error)
+	runPerformance    func(context.Context, perfharness.Config) (perfharness.Report, error)
+	executable        func() (string, error)
 	random            io.Reader
 }
 
@@ -90,12 +93,14 @@ func defaultDependencies() dependencies {
 		newMCPServer: func(config mcpserver.ServerConfig) (mcpProcess, error) {
 			return mcpserver.NewServer(config)
 		},
-		random: rand.Reader,
+		runPerformance: perfharness.RunSubprocess,
+		executable:     os.Executable,
+		random:         rand.Reader,
 	}
 }
 
 // Run executes one CLI command and returns a process exit code. Diagnostics
-// are written only to stderr; stdout remains reserved for the future MCP mode.
+// are written only to stderr; stdout carries MCP framing or command reports.
 func Run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int {
 	if ctx == nil {
 		fmt.Fprintln(stderr, "excel-live-mcp: context is required")
@@ -119,6 +124,8 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer, deps
 		return runMCP(ctx, arguments[1:], stderr, deps)
 	case "doctor":
 		return runDoctor(ctx, arguments[1:], stdout, stderr, deps)
+	case "perf":
+		return runPerformance(ctx, arguments[1:], stdout, stderr, deps)
 	case "help", "-h", "--help":
 		writeUsage(stderr)
 		return 0
@@ -378,6 +385,39 @@ type mcpOptions struct {
 	certificateAuthorityPath string
 }
 
+func runPerformance(
+	ctx context.Context,
+	arguments []string,
+	stdout io.Writer,
+	stderr io.Writer,
+	deps dependencies,
+) int {
+	options, help, err := parsePerformanceOptions(arguments, stderr, deps)
+	if help {
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "excel-live-mcp perf: %v\n", err)
+		return 2
+	}
+	report, runErr := deps.runPerformance(ctx, options)
+	encoder := json.NewEncoder(stdout)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(report); err != nil {
+		fmt.Fprintf(stderr, "excel-live-mcp perf: write report: %v\n", err)
+		return 1
+	}
+	if runErr != nil {
+		fmt.Fprintf(stderr, "excel-live-mcp perf: %v\n", runErr)
+		return 1
+	}
+	if options.EnforceTargets && !report.TargetsPass {
+		fmt.Fprintln(stderr, "excel-live-mcp perf: one or more latency targets were not met")
+		return 1
+	}
+	return 0
+}
+
 type doctorOptions struct {
 	relayEndpoint            string
 	stateDirectory           string
@@ -457,6 +497,71 @@ func parseMCPOptions(arguments []string, stderr io.Writer, deps dependencies) (m
 			return mcpOptions{}, false, err
 		}
 		*value = absolute
+	}
+	return options, false, nil
+}
+
+func parsePerformanceOptions(
+	arguments []string,
+	stderr io.Writer,
+	deps dependencies,
+) (perfharness.Config, bool, error) {
+	configDirectory, err := deps.userConfigDir()
+	if err != nil {
+		return perfharness.Config{}, false, fmt.Errorf("resolve user config directory: %w", err)
+	}
+	binary, err := deps.executable()
+	if err != nil {
+		return perfharness.Config{}, false, fmt.Errorf("resolve current executable: %w", err)
+	}
+	options := perfharness.Config{
+		Binary: binary, RelayEndpoint: relay.DefaultProductionOrigin,
+		StateDirectory: filepath.Join(configDirectory, "excel-live-mcp"),
+		Warmup:         3, Samples: 15, CallTimeout: 35 * time.Second,
+	}
+	flags := flag.NewFlagSet("excel-live-mcp perf", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.StringVar(&options.Binary, "mcp-binary", options.Binary, "excel-live-mcp binary used for the stdio child")
+	flags.StringVar(&options.RelayEndpoint, "relay", options.RelayEndpoint, "loopback HTTPS relay origin")
+	flags.StringVar(&options.StateDirectory, "state-dir", options.StateDirectory, "serve state directory containing pairing configuration")
+	flags.StringVar(&options.CertificateAuthorityPath, "tls-ca", "", "optional PEM CA certificate for the relay")
+	flags.StringVar(&options.Session, "session", "", "connected workbook session to select (required)")
+	flags.StringVar(&options.Sheet, "sheet", "", "worksheet containing the small range (required)")
+	flags.StringVar(&options.Range, "range", "", "small unqualified A1 range (required)")
+	flags.IntVar(&options.Warmup, "warmup", options.Warmup, "unrecorded warmup calls per case")
+	flags.IntVar(&options.Samples, "samples", options.Samples, "recorded calls per case")
+	flags.DurationVar(&options.CallTimeout, "call-timeout", options.CallTimeout, "timeout for each MCP call")
+	flags.BoolVar(&options.EnforceTargets, "enforce-targets", false, "exit non-zero when p95 misses a target")
+	if err := flags.Parse(arguments); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return perfharness.Config{}, true, nil
+		}
+		return perfharness.Config{}, false, err
+	}
+	if flags.NArg() != 0 {
+		return perfharness.Config{}, false, fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	for name, value := range map[string]string{
+		"session": options.Session, "sheet": options.Sheet, "range": options.Range,
+	} {
+		if strings.TrimSpace(value) == "" {
+			return perfharness.Config{}, false, fmt.Errorf("--%s is required", name)
+		}
+	}
+	if options.Warmup < 0 || options.Samples < 1 || options.CallTimeout <= 0 {
+		return perfharness.Config{}, false, errors.New("warmup must be non-negative, samples positive, and call-timeout positive")
+	}
+	for _, path := range []*string{
+		&options.Binary, &options.StateDirectory, &options.CertificateAuthorityPath,
+	} {
+		if *path == "" {
+			continue
+		}
+		absolute, err := filepath.Abs(*path)
+		if err != nil {
+			return perfharness.Config{}, false, err
+		}
+		*path = absolute
 	}
 	return options, false, nil
 }
@@ -724,5 +829,5 @@ func validateAssetsDirectory(directory string) error {
 }
 
 func writeUsage(writer io.Writer) {
-	fmt.Fprintln(writer, "Usage: excel-live-mcp <init|serve|mcp|doctor> [options]")
+	fmt.Fprintln(writer, "Usage: excel-live-mcp <init|serve|mcp|doctor|perf> [options]")
 }

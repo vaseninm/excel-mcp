@@ -34,13 +34,15 @@ Go build/module caches и npm cache дочерних команд находят
 
 Проверка схем OpenSpec отдельно: `openspec validate build-excel-live-mcp-mvp --strict`. Это не заменяет проверки работающего Excel.
 
-Контракт, именование параметров и границы валидации описаны в [документации протокола](docs/protocol.md). Go и TypeScript проверяют один набор из 166 valid/invalid примеров; дополнительные тесты проверяют регистрацию MCP и отклонение некорректных сообщений. После изменения `shared/schemas/protocol.json` обновите типы: `npm --prefix addin run generate:protocol`.
+Контракт, именование параметров и границы валидации описаны в [документации протокола](docs/protocol.md). Go и TypeScript проверяют один набор из 176 valid/invalid примеров; дополнительные тесты проверяют регистрацию MCP и отклонение некорректных сообщений. После изменения `shared/schemas/protocol.json` обновите типы: `npm --prefix addin run generate:protocol`.
 
 Граница возобновления открытой workbook после рестарта relay описана в [документации session continuity](docs/session-continuity.md). Перезапуск Add-in или повторное открытие файла создают новую session и не переносят recovery по совпадению имени.
 
 Отдельный от pairing credential durable HMAC keyring, его rotation/revocation и fail-closed persistence описаны в [документации signing keyring](docs/signing-keyring.md).
 
 Сетевые ограничения HTTPS boundary, lifecycle, pairing и transport/control endpoints описаны в [документации relay HTTPS](docs/relay-https.md), запуск host — в [`serve` guide](docs/serve.md), stdio subprocess — в [`mcp` guide](docs/mcp.md), а readiness checks — в [`doctor` guide](docs/doctor.md). Pairing UI/явный вывод, session registration и Add-in transport loop ещё не подключены.
+
+Полный локальный путь чтения через реальный Excel измеряется отдельной opt-in командой `excel-live-mcp perf`; подготовка, JSON-отчёт и нефлейковая политика latency-порогов описаны в [performance guide](docs/performance.md).
 
 ## TypeScript protocol
 
