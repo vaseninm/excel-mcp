@@ -120,6 +120,42 @@ export type Include = [
 ];
 /**
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "border".
+ */
+export type Border = Border1 & {
+  edge: "top" | "bottom" | "left" | "right" | "inside_horizontal" | "inside_vertical" | "diagonal_down" | "diagonal_up";
+  style?: "none" | "continuous" | "dash" | "dash_dot" | "dash_dot_dot" | "dot" | "double" | "slant_dash_dot";
+  color?: string;
+  weight?: "hairline" | "thin" | "medium" | "thick";
+};
+export type Border1 = {
+  [k: string]: unknown | undefined;
+};
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "format".
+ */
+export type Format = {
+  [k: string]: unknown | undefined;
+} & {
+  font?: Font;
+  fill?: string;
+  number_format?: string;
+  horizontal_alignment?:
+    "general" | "left" | "center" | "right" | "fill" | "justify" | "center_across_selection" | "distributed";
+  vertical_alignment?: "top" | "center" | "bottom" | "justify" | "distributed";
+  wrap_text?: boolean;
+  /**
+   * @minItems 1
+   */
+  borders?: [Border, ...Border[]];
+  row_height?: number;
+  column_width?: number;
+  autofit_rows?: true;
+  autofit_columns?: true;
+};
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
  * via the `definition` "recovery".
  */
 export type Recovery = {
@@ -608,16 +644,6 @@ export interface RecoveryRestoredRegistrationResult {
 }
 /**
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
- * via the `definition` "border".
- */
-export interface Border {
-  edge: "top" | "bottom" | "left" | "right" | "inside_horizontal" | "inside_vertical" | "diagonal_down" | "diagonal_up";
-  style?: string;
-  color?: string;
-  weight?: "hairline" | "thin" | "medium" | "thick";
-}
-/**
- * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
  * via the `definition` "font".
  */
 export interface Font {
@@ -627,27 +653,6 @@ export interface Font {
   italic?: boolean;
   underline?: "none" | "single" | "double" | "single_accountant" | "double_accountant";
   color?: string;
-}
-/**
- * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
- * via the `definition` "format".
- */
-export interface Format {
-  font?: Font;
-  fill?: string;
-  number_format?: string;
-  horizontal_alignment?:
-    "general" | "left" | "center" | "right" | "fill" | "justify" | "center_across_selection" | "distributed";
-  vertical_alignment?: "top" | "center" | "bottom" | "justify" | "distributed";
-  wrap_text?: boolean;
-  /**
-   * @minItems 1
-   */
-  borders?: [Border, ...Border[]];
-  row_height?: number;
-  column_width?: number;
-  autofit_rows?: boolean;
-  autofit_columns?: boolean;
 }
 /**
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema

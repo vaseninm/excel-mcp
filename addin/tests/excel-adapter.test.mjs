@@ -51,7 +51,73 @@ function fakeExcel() {
     ranges: [],
     operations: [],
   };
+  const font = {
+    set name(value) {
+      state.operations.push({ kind: "font-name", value });
+    },
+    set size(value) {
+      state.operations.push({ kind: "font-size", value });
+    },
+    set bold(value) {
+      state.operations.push({ kind: "font-bold", value });
+    },
+    set italic(value) {
+      state.operations.push({ kind: "font-italic", value });
+    },
+    set underline(value) {
+      state.operations.push({ kind: "font-underline", value });
+    },
+    set color(value) {
+      state.operations.push({ kind: "font-color", value });
+    },
+  };
+  const format = {
+    font,
+    fill: {
+      set color(value) {
+        state.operations.push({ kind: "fill-color", value });
+      },
+    },
+    borders: {
+      getItem(edge) {
+        const record = { edge };
+        return {
+          set style(value) {
+            state.operations.push({ kind: "border-style", ...record, value });
+          },
+          set color(value) {
+            state.operations.push({ kind: "border-color", ...record, value });
+          },
+          set weight(value) {
+            state.operations.push({ kind: "border-weight", ...record, value });
+          },
+        };
+      },
+    },
+    set horizontalAlignment(value) {
+      state.operations.push({ kind: "horizontal-alignment", value });
+    },
+    set verticalAlignment(value) {
+      state.operations.push({ kind: "vertical-alignment", value });
+    },
+    set wrapText(value) {
+      state.operations.push({ kind: "wrap-text", value });
+    },
+    set rowHeight(value) {
+      state.operations.push({ kind: "row-height", value });
+    },
+    set columnWidth(value) {
+      state.operations.push({ kind: "column-width", value });
+    },
+    autofitRows() {
+      state.operations.push({ kind: "autofit-rows" });
+    },
+    autofitColumns() {
+      state.operations.push({ kind: "autofit-columns" });
+    },
+  };
   const range = {
+    format,
     set values(value) {
       state.operations.push({ kind: "values", value: structuredClone(value) });
     },
@@ -238,6 +304,77 @@ test("setRange validates and applies values, formulas, and number formats in one
   assert.equal(excel.state.syncs, 1);
 });
 
+test("setRange maps the complete supported visual format before one sync", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.setRange({
+    sheet: "Data",
+    range: "A1:B2",
+    format: {
+      font: {
+        name: "Aptos",
+        size: 12,
+        bold: true,
+        italic: false,
+        underline: "double_accountant",
+        color: "#112233",
+      },
+      fill: "#DDEEFF",
+      number_format: "#,##0.00",
+      horizontal_alignment: "center_across_selection",
+      vertical_alignment: "bottom",
+      wrap_text: true,
+      borders: [
+        { edge: "top", style: "continuous", color: "#000000", weight: "thin" },
+        { edge: "inside_vertical", style: "dash_dot", weight: "medium" },
+      ],
+      row_height: 22,
+      column_width: 14,
+    },
+  });
+  assert.deepEqual(excel.state.operations, [
+    { kind: "font-name", value: "Aptos" },
+    { kind: "font-size", value: 12 },
+    { kind: "font-bold", value: true },
+    { kind: "font-italic", value: false },
+    { kind: "font-underline", value: "DoubleAccountant" },
+    { kind: "font-color", value: "#112233" },
+    { kind: "fill-color", value: "#DDEEFF" },
+    {
+      kind: "number-format",
+      value: [
+        ["#,##0.00", "#,##0.00"],
+        ["#,##0.00", "#,##0.00"],
+      ],
+    },
+    { kind: "horizontal-alignment", value: "CenterAcrossSelection" },
+    { kind: "vertical-alignment", value: "Bottom" },
+    { kind: "wrap-text", value: true },
+    { kind: "border-style", edge: "EdgeTop", value: "Continuous" },
+    { kind: "border-color", edge: "EdgeTop", value: "#000000" },
+    { kind: "border-weight", edge: "EdgeTop", value: "Thin" },
+    { kind: "border-style", edge: "InsideVertical", value: "DashDot" },
+    { kind: "border-weight", edge: "InsideVertical", value: "Medium" },
+    { kind: "row-height", value: 22 },
+    { kind: "column-width", value: 14 },
+  ]);
+  assert.equal(result.numberFormatCells, 4);
+  assert.equal(excel.state.runs, 1);
+  assert.equal(excel.state.syncs, 1);
+});
+
+test("setRange maps row and column autofit as explicit one-shot operations", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  await adapter.setRange({
+    sheet: "Data",
+    range: "A1:C3",
+    format: { autofit_rows: true, autofit_columns: true },
+  });
+  assert.deepEqual(excel.state.operations, [{ kind: "autofit-rows" }, { kind: "autofit-columns" }]);
+  assert.equal(excel.state.syncs, 1);
+});
+
 test("setRange preserves leading apostrophes instead of losing Excel text-prefixes", async () => {
   const excel = fakeExcel();
   const adapter = new OfficeWorkbookAdapter(excel.run);
@@ -293,6 +430,28 @@ test("setRange rejects ambiguous null formulas and invalid matrices before Excel
     { sheet: "Data", range: "A1", values: [[Number.NaN]] },
     { sheet: "Data", range: "A1:B1", values: [[1, 2]], numberFormats: [["0.00"]] },
     { sheet: "Data", range: "A1", values: [[1]], numberFormats: [[7]] },
+    { sheet: "Data", range: "A1", format: {} },
+    { sheet: "Data", range: "A1", format: { font: {} } },
+    { sheet: "Data", range: "A1", format: { autofit_rows: false } },
+    { sheet: "Data", range: "A1", format: { row_height: 20, autofit_rows: true } },
+    { sheet: "Data", range: "A1", format: { column_width: 10, autofit_columns: true } },
+    { sheet: "Data", range: "A1", format: { borders: [{ edge: "top" }] } },
+    {
+      sheet: "Data",
+      range: "A1",
+      format: {
+        borders: [
+          { edge: "top", style: "continuous" },
+          { edge: "top", color: "red" },
+        ],
+      },
+    },
+    {
+      sheet: "Data",
+      range: "A1",
+      numberFormats: [["0"]],
+      format: { number_format: "0.00" },
+    },
   ];
   for (const input of cases) {
     const excel = fakeExcel();

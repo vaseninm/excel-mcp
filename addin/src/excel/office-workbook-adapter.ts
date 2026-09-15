@@ -10,6 +10,12 @@
  * It is intentionally not registered in the public dispatcher yet.
  */
 import { parseRangeAddress } from "./a1";
+import {
+  applyRangeFormatting,
+  type PreparedRangeFormatting,
+  prepareRangeFormatting,
+  RangeFormattingInputError,
+} from "./formatting";
 import type {
   FindCellScanInput,
   FindCellScanResult,
@@ -465,6 +471,8 @@ export class OfficeWorkbookAdapter implements WorkbookAdapter {
         }
       }
       if (plan.numberFormats) range.numberFormat = plan.numberFormats;
+      if (plan.formatting)
+        applyRangeFormatting(range, plan.formatting, plan.rowCount, plan.columnCount);
 
       await context.sync();
       return {
@@ -474,7 +482,10 @@ export class OfficeWorkbookAdapter implements WorkbookAdapter {
         columnCount: plan.columnCount,
         valueCells: plan.valueCells,
         formulaCells: plan.formulaCells,
-        numberFormatCells: plan.numberFormats === undefined ? 0 : plan.rowCount * plan.columnCount,
+        numberFormatCells:
+          plan.numberFormats === undefined && plan.formatting?.numberFormat === undefined
+            ? 0
+            : plan.rowCount * plan.columnCount,
       };
     });
   }
@@ -488,6 +499,7 @@ interface SetRangePlan {
   readonly values?: PrimitiveCellValue[][];
   readonly formulas?: (string | null)[][];
   readonly numberFormats?: string[][];
+  readonly formatting?: PreparedRangeFormatting;
   readonly valueCells: number;
   readonly formulaCells: number;
 }
@@ -504,9 +516,12 @@ function prepareSetRange(input: SetRangeInput): SetRangePlan {
   if (
     input.values === undefined &&
     input.formulas === undefined &&
-    input.numberFormats === undefined
+    input.numberFormats === undefined &&
+    input.format === undefined
   ) {
-    throw new ExcelAdapterInputError("set_range requires values, formulas, or number_formats");
+    throw new ExcelAdapterInputError(
+      "set_range requires values, formulas, number_formats, or format",
+    );
   }
 
   const values =
@@ -521,6 +536,22 @@ function prepareSetRange(input: SetRangeInput): SetRangePlan {
     input.numberFormats === undefined
       ? undefined
       : validateNumberFormats(input.numberFormats, target.rowCount, target.columnCount);
+  let formatting: PreparedRangeFormatting | undefined;
+  if (input.format !== undefined) {
+    try {
+      formatting = prepareRangeFormatting(input.format);
+    } catch (error) {
+      if (error instanceof RangeFormattingInputError) {
+        throw new ExcelAdapterInputError(error.message);
+      }
+      throw error;
+    }
+  }
+  if (numberFormats !== undefined && formatting?.numberFormat !== undefined) {
+    throw new ExcelAdapterInputError(
+      "number_formats conflicts with the scalar format.number_format",
+    );
+  }
   let formulaCells = 0;
   for (const row of formulas ?? []) {
     for (const formula of row) if (formula !== null) formulaCells += 1;
@@ -534,6 +565,7 @@ function prepareSetRange(input: SetRangeInput): SetRangePlan {
     ...(values === undefined ? {} : { values }),
     ...(formulas === undefined ? {} : { formulas }),
     ...(numberFormats === undefined ? {} : { numberFormats }),
+    ...(formatting === undefined ? {} : { formatting }),
     valueCells: values === undefined ? 0 : target.rowCount * target.columnCount - formulaCells,
     formulaCells,
   };

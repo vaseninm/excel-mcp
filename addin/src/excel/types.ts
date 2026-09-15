@@ -4,6 +4,8 @@
  * 5bd3d3e4d3fd62bd997992b2e0a4003ecfb595eb.
  */
 
+import type { Format } from "../bridge/protocol.generated";
+
 export type PrimitiveCellValue = string | number | boolean | null;
 export type ValueMatrix = readonly (readonly PrimitiveCellValue[])[];
 export type FormulaMatrix = readonly (readonly (string | null)[])[];
@@ -17,6 +19,7 @@ export interface SetRangeInput {
   readonly values?: ValueMatrix;
   readonly formulas?: FormulaMatrix;
   readonly numberFormats?: NumberFormatMatrix;
+  readonly format?: Format;
 }
 
 export interface SetRangeResult {

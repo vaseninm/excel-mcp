@@ -738,6 +738,103 @@
     }
   },
   {
+    "name": "complete range format",
+    "schema": "tool_set_range",
+    "valid": true,
+    "data": {
+      "operation_id": "op-format",
+      "sheet": "Data",
+      "range": "A1:B2",
+      "format": {
+        "font": {
+          "name": "Aptos",
+          "size": 12,
+          "bold": true,
+          "italic": false,
+          "underline": "double_accountant",
+          "color": "#112233"
+        },
+        "fill": "#DDEEFF",
+        "number_format": "#,##0.00",
+        "horizontal_alignment": "center_across_selection",
+        "vertical_alignment": "bottom",
+        "wrap_text": true,
+        "borders": [
+          {
+            "edge": "top",
+            "style": "continuous",
+            "color": "#000000",
+            "weight": "thin"
+          }
+        ],
+        "row_height": 22,
+        "column_width": 14
+      }
+    }
+  },
+  {
+    "name": "autofit must request execution",
+    "schema": "tool_set_range",
+    "valid": false,
+    "data": {
+      "operation_id": "op-format",
+      "sheet": "Data",
+      "range": "A1",
+      "format": {
+        "autofit_rows": false
+      }
+    }
+  },
+  {
+    "name": "fixed row height conflicts with autofit",
+    "schema": "tool_set_range",
+    "valid": false,
+    "data": {
+      "operation_id": "op-format",
+      "sheet": "Data",
+      "range": "A1",
+      "format": {
+        "row_height": 20,
+        "autofit_rows": true
+      }
+    }
+  },
+  {
+    "name": "border requires a changed property",
+    "schema": "tool_set_range",
+    "valid": false,
+    "data": {
+      "operation_id": "op-format",
+      "sheet": "Data",
+      "range": "A1",
+      "format": {
+        "borders": [
+          {
+            "edge": "top"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "number format paths cannot conflict",
+    "schema": "tool_set_range",
+    "valid": false,
+    "data": {
+      "operation_id": "op-format",
+      "sheet": "Data",
+      "range": "A1",
+      "number_formats": [
+        [
+          "0"
+        ]
+      ],
+      "format": {
+        "number_format": "0.00"
+      }
+    }
+  },
+  {
     "name": "formula requires equals",
     "schema": "tool_set_range",
     "valid": false,

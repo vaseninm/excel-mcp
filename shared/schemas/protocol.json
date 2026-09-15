@@ -656,7 +656,16 @@
         },
         "style": {
           "type": "string",
-          "minLength": 1
+          "enum": [
+            "none",
+            "continuous",
+            "dash",
+            "dash_dot",
+            "dash_dot_dot",
+            "dot",
+            "double",
+            "slant_dash_dot"
+          ]
         },
         "color": {
           "type": "string",
@@ -674,6 +683,23 @@
       },
       "required": [
         "edge"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "style"
+          ]
+        },
+        {
+          "required": [
+            "color"
+          ]
+        },
+        {
+          "required": [
+            "weight"
+          ]
+        }
       ]
     },
     "font": {
@@ -767,13 +793,31 @@
           "minimum": 0
         },
         "autofit_rows": {
-          "type": "boolean"
+          "const": true
         },
         "autofit_columns": {
-          "type": "boolean"
+          "const": true
         }
       },
-      "minProperties": 1
+      "minProperties": 1,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "row_height",
+              "autofit_rows"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "column_width",
+              "autofit_columns"
+            ]
+          }
+        }
+      ]
     },
     "location": {
       "type": "object",
@@ -1196,6 +1240,21 @@
           "then": {
             "required": [
               "values"
+            ]
+          }
+        },
+        {
+          "not": {
+            "properties": {
+              "format": {
+                "required": [
+                  "number_format"
+                ]
+              }
+            },
+            "required": [
+              "number_formats",
+              "format"
             ]
           }
         }
