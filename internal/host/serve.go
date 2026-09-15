@@ -40,6 +40,7 @@ type ServeConfig struct {
 	RegistryCleanupInterval time.Duration
 	JournalCleanupInterval  time.Duration
 	CommandTimeout          time.Duration
+	CursorTTL               time.Duration
 	RangeMaxCells           int
 	RangeMaxBytes           int
 }
@@ -50,6 +51,7 @@ type ServeRuntime struct {
 	server                  *relay.HTTPServer
 	registry                *sessions.Registry
 	journal                 *operations.Journal
+	cursors                 *pagination.Store
 	keyring                 *auth.Keyring
 	lock                    *serveLock
 	pairingSource           auth.PairingSource
@@ -67,7 +69,7 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 	if config.Address == "" {
 		config.Address = DefaultServeAddress
 	}
-	if config.RegistryCleanupInterval < 0 || config.JournalCleanupInterval < 0 || config.CommandTimeout < 0 || config.RangeMaxCells < 0 || config.RangeMaxBytes < 0 {
+	if config.RegistryCleanupInterval < 0 || config.JournalCleanupInterval < 0 || config.CommandTimeout < 0 || config.CursorTTL < 0 || config.RangeMaxCells < 0 || config.RangeMaxBytes < 0 {
 		return nil, errors.New("serve intervals and timeout cannot be negative")
 	}
 	if config.RegistryCleanupInterval == 0 {
@@ -149,8 +151,12 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("create MCP control transport: %w", err)
 	}
+	cursorStore, err := pagination.NewStore(pagination.Config{TTL: config.CursorTTL})
+	if err != nil {
+		return nil, fmt.Errorf("create cursor store: %w", err)
+	}
 	rangeCursors, err := relay.NewRangeCursorHTTPHandler(relay.RangeCursorHTTPConfig{
-		Backend: pagination.NewStore(nil), BearerValidator: pairing,
+		Backend: cursorStore, BearerValidator: pairing,
 		MaxCells: config.RangeMaxCells, MaxBytes: config.RangeMaxBytes,
 	})
 	if err != nil {
@@ -170,8 +176,8 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 	router.Handle(relay.OperationsPath+"/", control)
 	router.Handle(relay.ClientsPath, control)
 	router.Handle(relay.CommandsPath, control)
-	router.Handle(relay.RangeCursorsPath, rangeCursors)
-	router.Handle(relay.RangeCursorsPath+"/", rangeCursors)
+	router.Handle(relay.CursorsPath, rangeCursors)
+	router.Handle(relay.CursorsPath+"/", rangeCursors)
 	router.Handle("/", assets)
 	server, err := relay.NewHTTPServer(relay.HTTPServerConfig{
 		Address:                 config.Address,
@@ -188,6 +194,7 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 		server:                  server,
 		registry:                registry,
 		journal:                 journal,
+		cursors:                 cursorStore,
 		keyring:                 keyring,
 		lock:                    lock,
 		pairingSource:           pairing.Source(),
@@ -369,6 +376,7 @@ func (runtime *ServeRuntime) runMaintenance(ctx context.Context) error {
 			if _, err := runtime.registry.CleanupExpired(now); err != nil {
 				return fmt.Errorf("session cleanup: %w", err)
 			}
+			runtime.cursors.Cleanup(now)
 		case now := <-journalTicker.C:
 			if _, err := runtime.journal.Cleanup(now); err != nil {
 				return fmt.Errorf("operation cleanup: %w", err)

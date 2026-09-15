@@ -159,3 +159,11 @@
 - `representation: "csv"` использует тот же 2D cell/byte planner, relay cursor и original-range binding, но разрешён только с явным `include: ["values"]`. В page возвращается поле `csv`, а JSON `values` и другие матрицы не дублируются.
 - Encoder использует CRLF между строками, удваивает кавычки и заключает в кавычки поля с запятой, кавычкой, CR или LF. `null`/`undefined` становятся пустыми полями, boolean и finite number сериализуются однозначно; объекты, non-finite числа и непрямоугольные/пустые матрицы отклоняются вместо неявного преобразования.
 - CSV page проверяется тем же лимитом полного UTF-8 envelope уже после escaping, поэтому кавычки и переводы строк входят в byte budget. Focused continuation/schema tests, полный Add-in suite (268), lint, typecheck и production build проходят.
+
+## 2026-09-15 — task 7.9
+
+- **Согласовано пользователем.** Cursor transport обобщён до authenticated `/v1/cursors` с явным kind `range | find`, чтобы `find` использовал тот же жизненный цикл без копирования range-specific хранилища. State остаётся только в памяти relay; restart считается потерей и даёт `CURSOR_EXPIRED`.
+- Cursor имеет настраиваемый TTL (`--cursor-ttl`, по умолчанию 5 минут) и атомарно потребляется при continuation. Повторное либо конкурентное использование уже потреблённого token возвращает `CURSOR_EXPIRED`, а malformed token, другой kind или несовпавшая привязка возвращают `CURSOR_INVALID` без повторной страницы.
+- Range binding проверяет session, исходно запрошенное имя листа, устойчивый worksheet id, canonical original range, include/representation, номер страницы и непересекающуюся очередь оставшихся прямоугольников. Used-range geometry читается в том же `Excel.run`; её известное изменение между страницами инвалидирует continuation.
+- Host не принимает `--range-max-bytes` меньше 2048 байт. Regression test с максимально длинными correlation identifiers подтверждает, что полный `CELL_TOO_LARGE` error envelope помещается в этот минимум, содержит адрес/required/limit и не усекает oversized cell.
+- Полный Go suite, Add-in suite (273), typecheck, lint и production build проходят после изменения контракта.

@@ -6,6 +6,7 @@
  * never read back out by this module.
  */
 
+import { CursorExpiredError, CursorInvalidError, type CursorKind } from "../excel/cursor";
 import type { RangeCursorState, RangePaginationLimits } from "../excel/range-pagination";
 import type { PairingCredential } from "./pairing";
 import { assertValid, validateSchema } from "./protocol";
@@ -32,7 +33,7 @@ export const recoverySnapshotsPath = "/v1/recovery/snapshots";
 export const recoveryBaselinesPath = "/v1/recovery/baselines";
 export const recoveryRestoreAuthorizationsPath = "/v1/recovery/restore-authorizations";
 export const recoveryRestoredPath = "/v1/recovery/restored";
-export const rangeCursorsPath = "/v1/range-cursors";
+export const cursorsPath = "/v1/cursors";
 
 /** Identity the relay issued for one open workbook. */
 export interface WorkbookSession {
@@ -399,7 +400,7 @@ export class RelayClient {
   }
 
   async limits(): Promise<RangePaginationLimits> {
-    const response = await this.#fetch(this.#origin + rangeCursorsPath, {
+    const response = await this.#fetch(this.#origin + cursorsPath, {
       method: "GET",
       headers: this.#headers({ Accept: "application/json" }),
     });
@@ -414,21 +415,26 @@ export class RelayClient {
     }
     const maxCells = positiveInteger(payload.max_cells);
     const maxBytes = positiveInteger(payload.max_bytes);
-    if (maxCells === undefined || maxBytes === undefined) {
+    const cursorTtlSeconds = positiveInteger(payload.cursor_ttl_seconds);
+    if (maxCells === undefined || maxBytes === undefined || cursorTtlSeconds === undefined) {
       throw new RelayError(
         "The relay returned invalid range pagination limits",
         response.status,
         false,
       );
     }
-    return { maxCells, maxBytes };
+    return { maxCells, maxBytes, cursorTtlSeconds };
   }
 
   async save(state: RangeCursorState): Promise<string> {
-    const response = await this.#fetch(this.#origin + rangeCursorsPath, {
+    return this.saveCursor("range", state);
+  }
+
+  async saveCursor(kind: CursorKind, state: unknown): Promise<string> {
+    const response = await this.#fetch(this.#origin + cursorsPath, {
       method: "POST",
       headers: this.#headers({ "Content-Type": "application/json", Accept: "application/json" }),
-      body: JSON.stringify({ version: protocolVersion, state }),
+      body: JSON.stringify({ version: protocolVersion, kind, state }),
     });
     if (!response.ok) throw relayError("range cursor creation", response.status);
     const payload: unknown = await response.json();
@@ -443,26 +449,36 @@ export class RelayClient {
     return payload.cursor;
   }
 
-  async load(cursor: string): Promise<RangeCursorState> {
+  async consume(cursor: string): Promise<RangeCursorState> {
+    const state = await this.consumeCursor("range", cursor);
+    if (!rangeCursorState(state)) {
+      throw new CursorInvalidError("The relay returned invalid range cursor state");
+    }
+    return state;
+  }
+
+  async consumeCursor(kind: CursorKind, cursor: string): Promise<unknown> {
     const response = await this.#fetch(
-      `${this.#origin}${rangeCursorsPath}/${encodeURIComponent(cursor)}`,
-      { method: "GET", headers: this.#headers({ Accept: "application/json" }) },
+      `${this.#origin}${cursorsPath}/${encodeURIComponent(cursor)}`,
+      {
+        method: "POST",
+        headers: this.#headers({ "Content-Type": "application/json", Accept: "application/json" }),
+        body: JSON.stringify({ version: protocolVersion, kind }),
+      },
     );
+    if (response.status === 410) throw new CursorExpiredError();
+    if (response.status === 400) throw new CursorInvalidError();
     if (!response.ok) throw relayError("range cursor lookup", response.status);
     const payload: unknown = await response.json();
-    if (
-      !isRecord(payload) ||
-      payload.version !== protocolVersion ||
-      !rangeCursorState(payload.state)
-    ) {
-      throw new RelayError("The relay returned invalid range cursor state", response.status, false);
+    if (!isRecord(payload) || payload.version !== protocolVersion || !("state" in payload)) {
+      throw new CursorInvalidError("The relay returned invalid cursor state");
     }
     return payload.state;
   }
 
   async remove(cursor: string): Promise<void> {
     const response = await this.#fetch(
-      `${this.#origin}${rangeCursorsPath}/${encodeURIComponent(cursor)}`,
+      `${this.#origin}${cursorsPath}/${encodeURIComponent(cursor)}`,
       { method: "DELETE", headers: this.#headers() },
     );
     if (!response.ok) throw relayError("range cursor removal", response.status);
@@ -498,19 +514,34 @@ function positiveInteger(value: unknown): number | undefined {
 
 function rangeCursorState(value: unknown): value is RangeCursorState {
   if (!isRecord(value)) return false;
+  if (
+    Object.keys(value).length !== 9 ||
+    !Number.isSafeInteger(value.page) ||
+    (value.page as number) < 1
+  ) {
+    return false;
+  }
   return (
-    typeof value.session === "string" &&
-    typeof value.sheet === "string" &&
-    typeof value.sheetId === "string" &&
-    typeof value.originalRange === "string" &&
+    nonEmptyString(value.session) &&
+    nonEmptyString(value.sheet) &&
+    nonEmptyString(value.sheetId) &&
+    (value.sheetGeometry === null || nonEmptyString(value.sheetGeometry)) &&
+    nonEmptyString(value.originalRange) &&
     (value.representation === "json" || value.representation === "csv") &&
     Array.isArray(value.include) &&
+    value.include.length > 0 &&
+    new Set(value.include).size === value.include.length &&
     value.include.every((item) =>
       ["values", "formulas", "number_formats", "formatting"].includes(String(item)),
     ) &&
     Array.isArray(value.remaining) &&
+    value.remaining.length > 0 &&
     value.remaining.every((item) => typeof item === "string")
   );
+}
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
 }
 
 /**

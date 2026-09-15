@@ -4,6 +4,8 @@ import { loadBridgeModule } from "./helpers/load-module.mjs";
 
 const { createReadHandlers, createRestoreOperationHandler, createSetRangeHandler } =
   await loadBridgeModule("src/excel/handlers.ts");
+const { CursorExpiredError, CursorInvalidError } = await loadBridgeModule("src/excel/cursor.ts");
+const { Dispatcher, NormalizedError } = await loadBridgeModule("src/bridge/dispatcher.ts");
 
 function fakeAdapter() {
   const calls = [];
@@ -26,6 +28,7 @@ function fakeAdapter() {
           workbook: "Book.xlsx",
           sheet: input.sheet,
           sheetId: "sheet-data",
+          sheetGeometry: "A1:Z100",
           address: input.range,
           rowCount: 1,
           columnCount: 1,
@@ -165,8 +168,10 @@ test("range handler emits a bound page and opaque continuation through the relay
     async limits() {
       return { maxCells: 1, maxBytes: 10_000 };
     },
-    async load(cursor) {
-      return states.get(cursor);
+    async consume(cursor) {
+      const state = states.get(cursor);
+      states.delete(cursor);
+      return state;
     },
     async save(state) {
       states.set("cursor-next", structuredClone(state));
@@ -199,6 +204,106 @@ test("range handler emits a bound page and opaque continuation through the relay
     next_cursor: "cursor-next",
   });
   assert.deepEqual(states.get("cursor-next").remaining, ["B1"]);
+});
+
+test("range handler preserves expired and invalid cursor error codes", async () => {
+  for (const [error, code] of [
+    [new CursorExpiredError(), "CURSOR_EXPIRED"],
+    [new CursorInvalidError(), "CURSOR_INVALID"],
+  ]) {
+    const fake = fakeAdapter();
+    const pagination = {
+      async limits() {
+        return { maxCells: 1, maxBytes: 10_000 };
+      },
+      async consume() {
+        throw error;
+      },
+      async save() {
+        throw new Error("must not save");
+      },
+      async remove() {},
+    };
+    const handler = createReadHandlers(fake.adapter, pagination).get_range;
+    await assert.rejects(
+      () =>
+        handler({
+          args: { sheet: "Data", range: "A1:B1", include: ["values"], cursor: "cursor" },
+          session: "session-a",
+          tool: "get_range",
+          requestId: "request-a",
+          nonce: "nonce-a",
+          deliveryId: "delivery-a",
+        }),
+      (caught) => caught?.code === code,
+    );
+    assert.equal(fake.calls.length, 0, `${code} must fail before Office.js`);
+  }
+});
+
+test("CELL_TOO_LARGE fits the host minimum envelope without truncating the cell", async () => {
+  const fake = fakeAdapter();
+  fake.adapter.getRange = async (input) => ({
+    workbook: "Book.xlsx",
+    sheet: input.sheet,
+    sheetId: "sheet-data",
+    sheetGeometry: "A1",
+    address: input.range,
+    rowCount: 1,
+    columnCount: 1,
+    include: input.include,
+    values: [["x".repeat(5_000)]],
+  });
+  const pagination = {
+    async limits() {
+      return { maxCells: 1, maxBytes: 2_048 };
+    },
+    async consume() {
+      throw new Error("must not consume");
+    },
+    async save() {
+      throw new Error("must not save");
+    },
+    async remove() {},
+  };
+  const handler = createReadHandlers(fake.adapter, pagination).get_range;
+  let cellError;
+  await assert.rejects(
+    () =>
+      handler({
+        args: { sheet: "Data", range: "A1", include: ["values"] },
+        session: "session-a",
+        tool: "get_range",
+        requestId: "request-a",
+        nonce: "nonce-a",
+        deliveryId: "delivery-a",
+      }),
+    (error) => {
+      cellError = error;
+      return error?.code === "CELL_TOO_LARGE";
+    },
+  );
+  const dispatcher = new Dispatcher({
+    get_range: async () => {
+      throw new NormalizedError("CELL_TOO_LARGE", cellError.message, {
+        details: cellError.details,
+      });
+    },
+  });
+  const identifier = "i".repeat(256);
+  const result = await dispatcher.dispatch({
+    version: "1.0.0",
+    id: identifier,
+    session: identifier,
+    tool: "get_range",
+    arguments: { sheet: "Data", range: "A1", include: ["values"] },
+    nonce: identifier,
+    delivery_id: identifier,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "CELL_TOO_LARGE");
+  assert.ok(result.error.details.required_bytes > 2_048);
+  assert.equal(new TextEncoder().encode(JSON.stringify(result)).byteLength <= 2_048, true);
 });
 
 test("formula-safe set handler exists for tests but is absent from the read table", async () => {

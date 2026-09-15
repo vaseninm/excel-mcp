@@ -213,6 +213,7 @@ export class OfficeWorkbookAdapter implements WorkbookAdapter {
       const workbook = context.workbook;
       const worksheet = workbook.worksheets.getItem(input.sheet);
       const range = worksheet.getRange(target.address);
+      const usedRange = worksheet.getUsedRangeOrNullObject(true);
       const loadProperties = ["address", "rowIndex", "columnIndex", "rowCount", "columnCount"];
       if (included.has("values")) loadProperties.push("values");
       if (included.has("formulas")) loadProperties.push("formulas");
@@ -229,6 +230,7 @@ export class OfficeWorkbookAdapter implements WorkbookAdapter {
         : undefined;
       workbook.load("name");
       worksheet.load("id,name");
+      usedRange.load("isNullObject,address");
       range.load(loadProperties.join(","));
       formulaAreas?.load("isNullObject");
       for (const row of formatting ?? []) {
@@ -249,6 +251,7 @@ export class OfficeWorkbookAdapter implements WorkbookAdapter {
         workbook: workbook.name,
         sheet: worksheet.name,
         sheetId: worksheet.id,
+        sheetGeometry: usedRange.isNullObject ? null : localAddress(usedRange.address),
         address: localAddress(range.address),
         rowCount: range.rowCount,
         columnCount: range.columnCount,

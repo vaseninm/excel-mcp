@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"excel-mcp/internal/auth"
 	"excel-mcp/internal/host"
@@ -126,7 +127,7 @@ func TestServeCommandBuildsRuntimeWithoutPrintingSecret(t *testing.T) {
 		"serve", "--listen", "127.0.0.1:0", "--state-dir", filepath.Join(t.TempDir(), "state"),
 		"--assets-dir", assets, "--tls-cert", "certificate.pem", "--tls-key", "private-key.pem",
 		"--dev-origin", "http://127.0.0.1:5173", "--dev-origin", "http://localhost:5173",
-		"--range-max-cells", "17", "--range-max-bytes", "2048",
+		"--cursor-ttl", "2m", "--range-max-cells", "17", "--range-max-bytes", "2048",
 	}, &stdout, &stderr, deps)
 	if code != 0 || !process.started || !process.waited {
 		t.Fatalf("run = code %d started=%v waited=%v stderr=%q", code, process.started, process.waited, stderr.String())
@@ -138,7 +139,7 @@ func TestServeCommandBuildsRuntimeWithoutPrintingSecret(t *testing.T) {
 		t.Fatalf("unsafe or incomplete diagnostics = %q", stderr.String())
 	}
 	if received.PairingSecret != secret || received.Address != "127.0.0.1:0" || len(received.DevelopmentOrigins) != 2 ||
-		received.RangeMaxCells != 17 || received.RangeMaxBytes != 2048 {
+		received.CursorTTL != 2*time.Minute || received.RangeMaxCells != 17 || received.RangeMaxBytes != 2048 {
 		t.Fatalf("serve config = %+v", received)
 	}
 }

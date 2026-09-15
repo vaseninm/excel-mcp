@@ -1,5 +1,6 @@
 import { type CommandHandler, NormalizedError } from "../bridge/dispatcher";
 import { A1AddressError } from "./a1";
+import { isCursorExpired, isCursorInvalid } from "./cursor";
 import {
   ExcelAdapterCapabilityError,
   ExcelAdapterInputError,
@@ -85,8 +86,11 @@ export function createReadHandlers(
               },
             });
           }
-          if (args.cursor !== undefined && error instanceof RangeError) {
-            throw new NormalizedError("CURSOR_INVALID", error.message);
+          if (isCursorExpired(error)) {
+            throw new NormalizedError("CURSOR_EXPIRED", (error as Error).message);
+          }
+          if (isCursorInvalid(error)) {
+            throw new NormalizedError("CURSOR_INVALID", (error as Error).message);
           }
           return readOutcome(Promise.reject(error));
         }

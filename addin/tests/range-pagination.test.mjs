@@ -23,9 +23,10 @@ function paginationBackend(limits) {
       async limits() {
         return limits;
       },
-      async load(cursor) {
+      async consume(cursor) {
         const state = states.get(cursor);
         if (!state) throw new Error("cursor missing");
+        states.delete(cursor);
         return structuredClone(state);
       },
       async save(state) {
@@ -44,8 +45,12 @@ function paginationBackend(limits) {
 
 function rangeAdapter(valueFor = (address) => address) {
   const calls = [];
+  let sheetGeometry = "A1:Z100";
   return {
     calls,
+    setSheetGeometry(value) {
+      sheetGeometry = value;
+    },
     adapter: {
       kind: "office",
       label: "fake",
@@ -61,6 +66,7 @@ function rangeAdapter(valueFor = (address) => address) {
           workbook: "Book.xlsx",
           sheet: input.sheet,
           sheetId: "sheet-data",
+          sheetGeometry,
           address: input.range,
           rowCount: values.length,
           columnCount: values[0].length,
@@ -218,4 +224,66 @@ test("CSV pages reuse the same continuation and omit the JSON values matrix", as
   );
   assert.equal(second.truncated, false);
   assert.equal(validateSchema("range_page", second).valid, true);
+});
+
+test("continuation rejects changed worksheet geometry before returning another page", async () => {
+  const cursor = paginationBackend({ maxCells: 1, maxBytes: 10_000 });
+  const excel = rangeAdapter();
+  const first = await readRangePage(
+    commandContext,
+    { sheet: "Data", range: "A1:B1", include: ["values"], representation: "json" },
+    excel.adapter,
+    cursor.backend,
+  );
+  excel.setSheetGeometry("A1:Z101");
+  await assert.rejects(
+    () =>
+      readRangePage(
+        commandContext,
+        {
+          sheet: "Data",
+          range: "A1:B1",
+          include: ["values"],
+          representation: "json",
+          cursor: first.next_cursor,
+        },
+        excel.adapter,
+        cursor.backend,
+      ),
+    (error) => error?.cursorInvalid === true,
+  );
+  assert.equal(cursor.states.size, 0, "an invalidated continuation remains consumed");
+});
+
+test("continuation rejects overlapping state without loading Excel", async () => {
+  const cursor = paginationBackend({ maxCells: 2, maxBytes: 10_000 });
+  cursor.states.set("cursor-corrupt", {
+    page: 1,
+    session: "session-a",
+    sheet: "Data",
+    sheetId: "sheet-data",
+    sheetGeometry: "A1:Z100",
+    originalRange: "A1:C1",
+    include: ["values"],
+    representation: "json",
+    remaining: ["A1:B1", "B1:C1"],
+  });
+  const excel = rangeAdapter();
+  await assert.rejects(
+    () =>
+      readRangePage(
+        commandContext,
+        {
+          sheet: "Data",
+          range: "A1:C1",
+          include: ["values"],
+          representation: "json",
+          cursor: "cursor-corrupt",
+        },
+        excel.adapter,
+        cursor.backend,
+      ),
+    (error) => error?.cursorInvalid === true,
+  );
+  assert.equal(excel.calls.length, 0);
 });

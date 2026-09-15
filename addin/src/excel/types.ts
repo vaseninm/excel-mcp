@@ -104,6 +104,8 @@ export interface GetRangeResult {
   readonly workbook: string;
   readonly sheet: string;
   readonly sheetId: string;
+  /** Used-range geometry observed in the same Excel.run as this page. */
+  readonly sheetGeometry: string | null;
   readonly address: string;
   readonly rowCount: number;
   readonly columnCount: number;

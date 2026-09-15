@@ -1,6 +1,7 @@
 import { type CommandContext, readSuccessEnvelopeByteLength } from "../bridge/dispatcher";
 import { getCellAddress, type ParsedRangeAddress, parseRangeAddress } from "./a1";
 import { encodeCsv } from "./csv";
+import { CursorInvalidError } from "./cursor";
 import type { GetRangeResult, RangeFormatting, RangeInclude, WorkbookAdapter } from "./types";
 
 export interface RangeRectangle {
@@ -18,12 +19,15 @@ export interface RangeChunkPlan {
 export interface RangePaginationLimits {
   readonly maxCells: number;
   readonly maxBytes: number;
+  readonly cursorTtlSeconds?: number;
 }
 
 export interface RangeCursorState {
+  readonly page: number;
   readonly session: string;
   readonly sheet: string;
   readonly sheetId: string;
+  readonly sheetGeometry: string | null;
   readonly originalRange: string;
   readonly include: readonly RangeInclude[];
   readonly representation: "json" | "csv";
@@ -32,7 +36,7 @@ export interface RangeCursorState {
 
 export interface RangePaginationBackend {
   limits(): Promise<RangePaginationLimits>;
-  load(cursor: string): Promise<RangeCursorState>;
+  consume(cursor: string): Promise<RangeCursorState>;
   save(state: RangeCursorState): Promise<string>;
   remove(cursor: string): Promise<void>;
 }
@@ -81,7 +85,7 @@ export async function readRangePage(
   backend: RangePaginationBackend,
 ): Promise<RangePageResult> {
   const originalRange = parseRangeAddress(input.range).address;
-  const continuation = input.cursor ? await backend.load(input.cursor) : undefined;
+  const continuation = input.cursor ? await backend.consume(input.cursor) : undefined;
   if (continuation) assertContinuationBinding(continuation, context.session, input, originalRange);
 
   const limits = await backend.limits();
@@ -90,6 +94,8 @@ export async function readRangePage(
     ? continuation.remaining.map(rangeRectangle)
     : [rangeRectangle(originalRange)];
   let plan = takeCellBoundedChunk(pending, limits.maxCells);
+  let sheetId = continuation?.sheetId;
+  let sheetGeometry = continuation?.sheetGeometry;
 
   for (;;) {
     const result = await adapter.getRange({
@@ -97,17 +103,29 @@ export async function readRangePage(
       range: rectangleAddress(plan.chunk),
       include: input.include,
     });
-    if (continuation && result.sheetId !== continuation.sheetId) {
-      throw new RangeError("Range cursor worksheet identity changed");
+    assertReturnedChunk(result, plan.chunk);
+    if (sheetId !== undefined && result.sheetId !== sheetId) {
+      throw new CursorInvalidError("Range cursor worksheet identity changed");
+    }
+    if (continuation && result.sheetGeometry !== sheetGeometry) {
+      throw new CursorInvalidError("Range cursor worksheet geometry changed");
+    }
+    if (sheetId === undefined) {
+      sheetId = result.sheetId;
+      sheetGeometry = result.sheetGeometry;
+    } else if (result.sheetGeometry !== sheetGeometry) {
+      throw new CursorInvalidError("Worksheet geometry changed while producing a range page");
     }
 
     const remaining = plan.remaining.map(rectangleAddress);
     let nextCursor: string | undefined;
     if (remaining.length > 0) {
       nextCursor = await backend.save({
+        page: (continuation?.page ?? 0) + 1,
         session: context.session,
-        sheet: result.sheet,
+        sheet: input.sheet,
         sheetId: result.sheetId,
+        sheetGeometry: result.sheetGeometry,
         originalRange,
         include: [...input.include],
         representation: input.representation,
@@ -124,7 +142,6 @@ export async function readRangePage(
     );
     const bytes = readSuccessEnvelopeByteLength(context, page);
     if (bytes <= limits.maxBytes) {
-      if (input.cursor) await backend.remove(input.cursor);
       return page;
     }
 
@@ -275,6 +292,8 @@ function assertContinuationBinding(
   originalRange: string,
 ): void {
   if (
+    !Number.isSafeInteger(state.page) ||
+    state.page < 1 ||
     state.session !== session ||
     state.sheet !== input.sheet ||
     state.originalRange !== originalRange ||
@@ -282,9 +301,68 @@ function assertContinuationBinding(
     state.include.length !== input.include.length ||
     state.include.some((value, index) => value !== input.include[index])
   ) {
-    throw new RangeError("Range cursor does not match the requested range parameters");
+    throw new CursorInvalidError("Range cursor does not match the requested range parameters");
   }
-  if (state.remaining.length === 0) throw new RangeError("Range cursor has no remaining cells");
+  assertRemainingRectangles(state.remaining, originalRange);
+}
+
+function assertReturnedChunk(result: GetRangeResult, chunk: RangeRectangle): void {
+  const expected = rectangleAddress(chunk);
+  let actual: string;
+  try {
+    actual = parseRangeAddress(result.address).address;
+  } catch {
+    throw new CursorInvalidError("Excel returned an invalid range page address");
+  }
+  const expectedRows = chunk.endRow - chunk.startRow + 1;
+  const expectedColumns = chunk.endColumn - chunk.startColumn + 1;
+  if (
+    actual !== expected ||
+    result.rowCount !== expectedRows ||
+    result.columnCount !== expectedColumns
+  ) {
+    throw new CursorInvalidError("Excel returned unexpected range page geometry");
+  }
+}
+
+function assertRemainingRectangles(remaining: readonly string[], originalRange: string): void {
+  if (remaining.length === 0) {
+    throw new CursorInvalidError("Range cursor has no remaining cells");
+  }
+  let original: RangeRectangle;
+  let rectangles: RangeRectangle[];
+  try {
+    original = rangeRectangle(originalRange);
+    rectangles = remaining.map(rangeRectangle);
+  } catch {
+    throw new CursorInvalidError("Range cursor contains an invalid rectangle");
+  }
+  for (const rectangle of rectangles) {
+    if (
+      rectangle.startRow < original.startRow ||
+      rectangle.endRow > original.endRow ||
+      rectangle.startColumn < original.startColumn ||
+      rectangle.endColumn > original.endColumn
+    ) {
+      throw new CursorInvalidError("Range cursor rectangle is outside the original range");
+    }
+  }
+  for (const [index, left] of rectangles.entries()) {
+    for (const right of rectangles.slice(index + 1)) {
+      if (rectanglesOverlap(left, right)) {
+        throw new CursorInvalidError("Range cursor contains overlapping rectangles");
+      }
+    }
+  }
+}
+
+function rectanglesOverlap(left: RangeRectangle, right: RangeRectangle): boolean {
+  return !(
+    left.endRow < right.startRow ||
+    right.endRow < left.startRow ||
+    left.endColumn < right.startColumn ||
+    right.endColumn < left.startColumn
+  );
 }
 
 function assertLimits(limits: RangePaginationLimits): void {

@@ -338,6 +338,7 @@ func runServe(ctx context.Context, arguments []string, stderr io.Writer, deps de
 		ProductionOrigin:        options.productionOrigin,
 		DevelopmentOrigins:      append([]string(nil), options.developmentOrigins...),
 		AllowUnsafeExternalBind: options.allowUnsafeExternalBind,
+		CursorTTL:               options.cursorTTL,
 		RangeMaxCells:           options.rangeMaxCells,
 		RangeMaxBytes:           options.rangeMaxBytes,
 	})
@@ -366,6 +367,7 @@ type serveOptions struct {
 	productionOrigin        string
 	developmentOrigins      stringList
 	allowUnsafeExternalBind bool
+	cursorTTL               time.Duration
 	rangeMaxCells           int
 	rangeMaxBytes           int
 }
@@ -642,6 +644,7 @@ func parseServeOptions(arguments []string, stderr io.Writer, deps dependencies) 
 		address:          host.DefaultServeAddress,
 		stateDirectory:   filepath.Join(configDirectory, "excel-live-mcp"),
 		productionOrigin: relay.DefaultProductionOrigin,
+		cursorTTL:        5 * time.Minute,
 		rangeMaxCells:    10_000,
 		rangeMaxBytes:    1 << 20,
 	}
@@ -655,6 +658,7 @@ func parseServeOptions(arguments []string, stderr io.Writer, deps dependencies) 
 	flags.StringVar(&options.productionOrigin, "origin", options.productionOrigin, "exact production Add-in origin")
 	flags.Var(&options.developmentOrigins, "dev-origin", "exact development origin; repeatable")
 	flags.BoolVar(&options.allowUnsafeExternalBind, "unsafe-external-bind", false, "allow an explicit non-loopback numeric bind")
+	flags.DurationVar(&options.cursorTTL, "cursor-ttl", options.cursorTTL, "lifetime of an unused pagination cursor")
 	flags.IntVar(&options.rangeMaxCells, "range-max-cells", options.rangeMaxCells, "maximum cells loaded for one range page")
 	flags.IntVar(&options.rangeMaxBytes, "range-max-bytes", options.rangeMaxBytes, "maximum UTF-8 bytes in one range result envelope")
 	if err := flags.Parse(arguments); err != nil {
@@ -669,8 +673,11 @@ func parseServeOptions(arguments []string, stderr io.Writer, deps dependencies) 
 	if strings.TrimSpace(options.certificatePath) == "" || strings.TrimSpace(options.privateKeyPath) == "" {
 		return serveOptions{}, false, errors.New("--tls-cert and --tls-key are required")
 	}
-	if options.rangeMaxCells < 1 || options.rangeMaxBytes < 1 {
-		return serveOptions{}, false, errors.New("range pagination limits must be positive")
+	if options.cursorTTL < time.Second || options.cursorTTL%time.Second != 0 {
+		return serveOptions{}, false, errors.New("cursor TTL must be a positive whole number of seconds")
+	}
+	if options.rangeMaxCells < 1 || options.rangeMaxBytes < relay.MinimumRangeResponseBytes {
+		return serveOptions{}, false, fmt.Errorf("range pagination limits require positive cells and at least %d bytes", relay.MinimumRangeResponseBytes)
 	}
 	for _, path := range []*string{&options.stateDirectory, &options.assetsDirectory, &options.certificatePath, &options.privateKeyPath} {
 		if *path == "" {

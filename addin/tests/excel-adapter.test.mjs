@@ -594,6 +594,7 @@ test("getRange returns only requested rectangular categories with exact formulas
     workbook: "Budget.xlsx",
     sheet: "Data Sheet",
     sheetId: "sheet-data",
+    sheetGeometry: "A1:C8",
     address: "A1:B2",
     rowCount: 2,
     columnCount: 2,

@@ -107,23 +107,31 @@ test("the client rejects a non-HTTPS relay origin", () => {
 test("range pagination limits and opaque cursor state round trip through authenticated relay calls", async (t) => {
   let stored;
   const { origin, seen } = await startRelayStub(t, {
-    "/v1/range-cursors": (request, response, body) => {
+    "/v1/cursors": (request, response, body) => {
       if (request.method === "GET") {
-        response
-          .writeHead(200, { "Content-Type": "application/json" })
-          .end(JSON.stringify({ version: "1.0.0", max_cells: 25, max_bytes: 4096 }));
+        response.writeHead(200, { "Content-Type": "application/json" }).end(
+          JSON.stringify({
+            version: "1.0.0",
+            max_cells: 25,
+            max_bytes: 4096,
+            cursor_ttl_seconds: 300,
+          }),
+        );
         return;
       }
-      stored = JSON.parse(body).state;
+      const parsed = JSON.parse(body);
+      assert.equal(parsed.kind, "range");
+      stored = parsed.state;
       response
         .writeHead(200, { "Content-Type": "application/json" })
         .end(JSON.stringify({ version: "1.0.0", cursor: "cursor-v1.opaque" }));
     },
-    "/v1/range-cursors/cursor-v1.opaque": (request, response) => {
+    "/v1/cursors/cursor-v1.opaque": (request, response, body) => {
       if (request.method === "DELETE") {
         response.writeHead(204).end();
         return;
       }
+      assert.deepEqual(JSON.parse(body), { version: "1.0.0", kind: "range" });
       response
         .writeHead(200, { "Content-Type": "application/json" })
         .end(JSON.stringify({ version: "1.0.0", state: stored }));
@@ -131,29 +139,69 @@ test("range pagination limits and opaque cursor state round trip through authent
   });
   const client = newClient(origin);
   const state = {
+    page: 1,
     session: "session-a",
     sheet: "Data",
     sheetId: "sheet-a",
+    sheetGeometry: "A1:B2",
     originalRange: "A1:B2",
     include: ["values"],
     representation: "json",
     remaining: ["A2:B2"],
   };
 
-  assert.deepEqual(await client.limits(), { maxCells: 25, maxBytes: 4096 });
+  assert.deepEqual(await client.limits(), {
+    maxCells: 25,
+    maxBytes: 4096,
+    cursorTtlSeconds: 300,
+  });
   const cursor = await client.save(state);
   assert.equal(cursor, "cursor-v1.opaque");
-  assert.deepEqual(await client.load(cursor), state);
+  assert.deepEqual(await client.consume(cursor), state);
   await client.remove(cursor);
   assert.ok(seen.every((entry) => entry.authorization === `Bearer ${secret}`));
   assert.deepEqual(
     seen.map((entry) => entry.path),
-    [
-      "/v1/range-cursors",
-      "/v1/range-cursors",
-      "/v1/range-cursors/cursor-v1.opaque",
-      "/v1/range-cursors/cursor-v1.opaque",
-    ],
+    ["/v1/cursors", "/v1/cursors", "/v1/cursors/cursor-v1.opaque", "/v1/cursors/cursor-v1.opaque"],
+  );
+});
+
+test("cursor consume maps expired, invalid, and malformed relay state distinctly", async (t) => {
+  const { origin } = await startRelayStub(t, {
+    "/v1/cursors/expired": (_request, response) => {
+      response.writeHead(410, { "Content-Type": "application/json" }).end(
+        JSON.stringify({
+          version: "1.0.0",
+          error: { code: "CURSOR_EXPIRED", message: "expired" },
+        }),
+      );
+    },
+    "/v1/cursors/invalid": (_request, response) => {
+      response.writeHead(400, { "Content-Type": "application/json" }).end(
+        JSON.stringify({
+          version: "1.0.0",
+          error: { code: "CURSOR_INVALID", message: "invalid" },
+        }),
+      );
+    },
+    "/v1/cursors/malformed": (_request, response) => {
+      response
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ version: "1.0.0", state: { page: 1 } }));
+    },
+  });
+  const client = newClient(origin);
+  await assert.rejects(
+    () => client.consume("expired"),
+    (error) => error?.cursorExpired === true,
+  );
+  await assert.rejects(
+    () => client.consume("invalid"),
+    (error) => error?.cursorInvalid === true,
+  );
+  await assert.rejects(
+    () => client.consume("malformed"),
+    (error) => error?.cursorInvalid === true,
   );
 });
 
