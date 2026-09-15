@@ -189,3 +189,10 @@
 - JSON-отчёт содержит исходные samples, median, nearest-rank p95, maximum и цели 1000/500 мс, но не содержит pairing credential или workbook values. Tool/transport errors, неполные/непрямоугольные ответы и неожиданная pagination малого диапазона всегда дают `functional_pass: false` и ненулевой exit code.
 - Latency target miss по умолчанию остаётся advisory с exit code 0, чтобы различия машины и текущего состояния Excel не превращали обычные проверки в flaky test; `--enforce-targets` включает строгий exit code 1. Harness не входит в `go test`, не запускает Excel, не выполняет sideload и не меняет сертификаты/trust store.
 - Детерминированные tests покрывают порядок warm-up/samples, conventional median, nearest-rank p95, advisory/enforced policy, input validation и functional failures. Полный Go suite, Add-in suite (298), lint, vet, typecheck и production build проходят. Реальный latency report не создавался без явно подготовленной открытой книги; наличие harness не записывается как доказательство достижения targets.
+
+## 2026-09-15 — task 7.10
+
+- **Согласовано пользователем.** Добавлен test-only сборщик страниц, который размещает каждую матрицу по абсолютному chunk address относительно `original_range` и немедленно отклоняет неверную геометрию, выход за исходный диапазон, повторную ячейку или незаполненную позицию.
+- Одна широкая строка с длинными и требующими JSON escaping значениями принудительно разбивается по колонкам и после реальной JSON serialization восстанавливается побайтно эквивалентно исходной матрице. Многострочный широкий диапазон с per-cell formatting принудительно продолжается по обеим осям; values и formatting собираются без пропусков и дубликатов.
+- CSV continuation проверен на запятых, кавычках, CRLF внутри ячейки, Unicode и literal `=text`; test-only parser собирает страницы обратно по их абсолютным адресам. JSON и CSV oversized single-cell reads завершаются `RangePageTooLargeError` с точным адресом, `requiredBytes > limitBytes`, без cursor, усечения или повторного чтения.
+- Production pagination менять не потребовалось. Полный Add-in suite проходит: 304/304 tests.

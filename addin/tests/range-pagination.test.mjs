@@ -78,6 +78,147 @@ function rangeAdapter(valueFor = (address) => address) {
   };
 }
 
+function richRangeAdapter({ valueFor, formulaFor, numberFormatFor, formattingFor }) {
+  const calls = [];
+  const matrix = (rectangle, cellFor) =>
+    Array.from({ length: rectangle.endRow - rectangle.startRow + 1 }, (_, row) =>
+      Array.from({ length: rectangle.endColumn - rectangle.startColumn + 1 }, (_, column) =>
+        cellFor(rectangle.startRow + row, rectangle.startColumn + column),
+      ),
+    );
+  return {
+    calls,
+    adapter: {
+      kind: "office",
+      label: "rich-fake",
+      async getRange(input) {
+        calls.push(structuredClone(input));
+        const rectangle = rangeRectangle(input.range);
+        return {
+          workbook: "Book.xlsx",
+          sheet: input.sheet,
+          sheetId: "sheet-data",
+          sheetGeometry: "A1:Z100",
+          address: input.range,
+          rowCount: rectangle.endRow - rectangle.startRow + 1,
+          columnCount: rectangle.endColumn - rectangle.startColumn + 1,
+          include: input.include,
+          ...(input.include.includes("values") ? { values: matrix(rectangle, valueFor) } : {}),
+          ...(input.include.includes("formulas")
+            ? { formulas: matrix(rectangle, formulaFor) }
+            : {}),
+          ...(input.include.includes("number_formats")
+            ? { numberFormats: matrix(rectangle, numberFormatFor) }
+            : {}),
+          ...(input.include.includes("formatting")
+            ? { formatting: matrix(rectangle, formattingFor) }
+            : {}),
+        };
+      },
+    },
+  };
+}
+
+function assembleChunks(pages, field, matrixForPage = (page) => page[field]) {
+  assert.ok(pages.length > 0, "at least one page is required");
+  const originalAddress = pages[0].original_range;
+  const original = rangeRectangle(originalAddress);
+  const rowCount = original.endRow - original.startRow + 1;
+  const columnCount = original.endColumn - original.startColumn + 1;
+  const missing = Symbol("missing");
+  const result = Array.from({ length: rowCount }, () => Array(columnCount).fill(missing));
+
+  for (const page of pages) {
+    assert.equal(page.original_range, originalAddress);
+    const chunk = rangeRectangle(page.address);
+    const matrix = matrixForPage(page);
+    const chunkRows = chunk.endRow - chunk.startRow + 1;
+    const chunkColumns = chunk.endColumn - chunk.startColumn + 1;
+    assert.equal(matrix.length, chunkRows, `${field} row count for ${page.address}`);
+    assert.ok(
+      matrix.every((row) => row.length === chunkColumns),
+      `${field} column count for ${page.address}`,
+    );
+
+    for (let row = chunk.startRow; row <= chunk.endRow; row += 1) {
+      for (let column = chunk.startColumn; column <= chunk.endColumn; column += 1) {
+        assert.ok(
+          row >= original.startRow &&
+            row <= original.endRow &&
+            column >= original.startColumn &&
+            column <= original.endColumn,
+          `cell ${row}:${column} is outside ${originalAddress}`,
+        );
+        const targetRow = row - original.startRow;
+        const targetColumn = column - original.startColumn;
+        assert.equal(result[targetRow][targetColumn], missing, `duplicate cell ${row}:${column}`);
+        result[targetRow][targetColumn] = matrix[row - chunk.startRow][column - chunk.startColumn];
+      }
+    }
+  }
+
+  for (const [row, values] of result.entries()) {
+    for (const [column, value] of values.entries()) {
+      assert.notEqual(
+        value,
+        missing,
+        `missing cell ${original.startRow + row}:${original.startColumn + column}`,
+      );
+    }
+  }
+  return result;
+}
+
+function parseCsv(csv) {
+  const rows = [[]];
+  let value = "";
+  let quoted = false;
+  for (let index = 0; index < csv.length; index += 1) {
+    const character = csv[index];
+    if (quoted) {
+      if (character === '"' && csv[index + 1] === '"') {
+        value += '"';
+        index += 1;
+      } else if (character === '"') {
+        quoted = false;
+      } else {
+        value += character;
+      }
+    } else if (character === '"') {
+      quoted = true;
+    } else if (character === ",") {
+      rows.at(-1).push(value);
+      value = "";
+    } else if (character === "\r" && csv[index + 1] === "\n") {
+      rows.at(-1).push(value);
+      rows.push([]);
+      value = "";
+      index += 1;
+    } else {
+      value += character;
+    }
+  }
+  assert.equal(quoted, false, "CSV page has a closed quoted field");
+  rows.at(-1).push(value);
+  return rows;
+}
+
+async function readAllPages(input, adapter, backend) {
+  const pages = [];
+  let cursor;
+  do {
+    const page = await readRangePage(
+      commandContext,
+      { ...input, ...(cursor === undefined ? {} : { cursor }) },
+      adapter,
+      backend,
+    );
+    pages.push(page);
+    cursor = page.next_cursor;
+  } while (cursor !== undefined);
+  return pages;
+}
+
 const commandContext = {
   session: "session-a",
   tool: "get_range",
@@ -286,4 +427,159 @@ test("continuation rejects overlapping state without loading Excel", async () =>
     (error) => error?.cursorInvalid === true,
   );
   assert.equal(excel.calls.length, 0);
+});
+
+test("a wide row with long JSON strings is reconstructed exactly once across column pages", async () => {
+  const expected = [
+    [
+      "comma,value",
+      'quote "value"',
+      "line\r\nnext",
+      "Привет 🌍",
+      "=literal-not-a-formula",
+      "backslash\\tab\tend",
+      "x".repeat(80),
+    ],
+  ];
+  const excel = richRangeAdapter({
+    valueFor: (row, column) => expected[row - 1][column - 1],
+    formulaFor: () => null,
+    numberFormatFor: () => "General",
+    formattingFor: () => ({}),
+  });
+  const cursors = paginationBackend({ maxCells: 3, maxBytes: 10_000 });
+  const pages = await readAllPages(
+    { sheet: "Data", range: "A1:G1", include: ["values"], representation: "json" },
+    excel.adapter,
+    cursors.backend,
+  );
+  const serializedPages = pages.map((page) => JSON.parse(JSON.stringify(page)));
+
+  assert.deepEqual(
+    pages.map((page) => page.address),
+    ["A1:C1", "D1:F1", "G1"],
+  );
+  assert.deepEqual(assembleChunks(serializedPages, "values"), expected);
+  assert.ok(pages.every((page) => validateSchema("range_page", page).valid));
+  assert.equal(cursors.states.size, 0);
+});
+
+test("long values and formatting split on both axes and reconstruct without gaps or duplicates", async () => {
+  const expectedValues = Array.from({ length: 4 }, (_, row) =>
+    Array.from(
+      { length: 6 },
+      (_, column) => `r${row + 1}c${column + 1}:${"ж".repeat(18 + row + column)}`,
+    ),
+  );
+  const expectedFormatting = Array.from({ length: 4 }, (_, row) =>
+    Array.from({ length: 6 }, (_, column) => ({
+      font: {
+        name: `Font-${row}-${column}`,
+        size: 10 + row,
+        bold: column % 2 === 0,
+        italic: row % 2 === 1,
+        underline: column % 3 === 0 ? "Single" : "None",
+        color: `#${row}${column}00AA`,
+      },
+      fill: { color: `#AA${row}${column}00` },
+      horizontalAlignment: column % 2 === 0 ? "Left" : "Right",
+      verticalAlignment: "Center",
+      wrapText: true,
+    })),
+  );
+  const excel = richRangeAdapter({
+    valueFor: (row, column) => expectedValues[row - 2][column - 2],
+    formulaFor: () => null,
+    numberFormatFor: () => "General",
+    formattingFor: (row, column) => expectedFormatting[row - 2][column - 2],
+  });
+  const cursors = paginationBackend({ maxCells: 8, maxBytes: 1_650 });
+  const pages = await readAllPages(
+    {
+      sheet: "Data",
+      range: "B2:G5",
+      include: ["values", "formatting"],
+      representation: "json",
+    },
+    excel.adapter,
+    cursors.backend,
+  );
+
+  assert.ok(pages.length > 2);
+  assert.ok(
+    pages.some((page) => {
+      const chunk = rangeRectangle(page.address);
+      return chunk.startColumn > 2;
+    }),
+    "at least one page continues horizontally",
+  );
+  assert.ok(
+    pages.some((page) => {
+      const chunk = rangeRectangle(page.address);
+      return chunk.startRow > 2;
+    }),
+    "at least one page continues vertically",
+  );
+  assert.deepEqual(assembleChunks(pages, "values"), expectedValues);
+  assert.deepEqual(assembleChunks(pages, "formatting"), expectedFormatting);
+  assert.ok(pages.every((page) => validateSchema("range_page", page).valid));
+  assert.equal(cursors.states.size, 0);
+});
+
+test("CSV escaping survives page boundaries and reconstructs literal cell text", async () => {
+  const expected = [
+    ["plain", "a,b", 'say "hi"'],
+    ["line\r\nnext", "Привет 🌍", "=literal-not-a-formula"],
+  ];
+  const excel = richRangeAdapter({
+    valueFor: (row, column) => expected[row - 1][column - 1],
+    formulaFor: () => null,
+    numberFormatFor: () => "General",
+    formattingFor: () => ({}),
+  });
+  const cursors = paginationBackend({ maxCells: 2, maxBytes: 10_000 });
+  const pages = await readAllPages(
+    { sheet: "Data", range: "A1:C2", include: ["values"], representation: "csv" },
+    excel.adapter,
+    cursors.backend,
+  );
+
+  assert.ok(pages.length > 1);
+  assert.ok(pages.some((page) => page.csv.includes('"a,b"')));
+  assert.ok(pages.some((page) => page.csv.includes('"say ""hi"""')));
+  assert.ok(pages.some((page) => page.csv.includes('"line\r\nnext"')));
+  assert.deepEqual(
+    assembleChunks(pages, "csv", (page) => parseCsv(page.csv)),
+    expected,
+  );
+  assert.ok(pages.every((page) => !("values" in page)));
+  assert.equal(cursors.states.size, 0);
+});
+
+test("oversized JSON and CSV cells fail explicitly without a cursor or silent truncation", async (t) => {
+  for (const representation of ["json", "csv"]) {
+    await t.test(representation, async () => {
+      const excel = rangeAdapter(() => 'oversized,"value"\r\n'.repeat(40));
+      const cursors = paginationBackend({ maxCells: 10, maxBytes: 300 });
+      await assert.rejects(
+        () =>
+          readRangePage(
+            commandContext,
+            { sheet: "Data", range: "C7", include: ["values"], representation },
+            excel.adapter,
+            cursors.backend,
+          ),
+        (error) => {
+          assert.equal(error?.name, "RangePageTooLargeError");
+          assert.equal(error?.address, "C7");
+          assert.ok(error?.requiredBytes > error?.limitBytes);
+          assert.equal(error?.limitBytes, 300);
+          return true;
+        },
+      );
+      assert.equal(cursors.states.size, 0);
+      assert.deepEqual(cursors.removed, []);
+      assert.equal(excel.calls.length, 1);
+    });
+  }
 });
