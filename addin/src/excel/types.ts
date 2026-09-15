@@ -116,6 +116,30 @@ export interface GetRangeResult {
   readonly formatting?: readonly (readonly RangeFormatting[])[];
 }
 
+export type FindCellType = "value" | "formula" | "format" | "error";
+
+export interface FindCellScanInput {
+  readonly sheet: string;
+  readonly range: string;
+  readonly type: FindCellType;
+}
+
+/** Internal bounded scan result; it is never returned directly over MCP. */
+export interface FindCellScanResult {
+  readonly workbook: string;
+  readonly sheet: string;
+  readonly sheetId: string;
+  readonly sheetGeometry: string | null;
+  readonly address: string;
+  readonly rowCount: number;
+  readonly columnCount: number;
+  readonly values?: readonly (readonly unknown[])[];
+  readonly formulas?: readonly (readonly (string | null)[])[];
+  readonly valueTypes?: readonly (readonly string[])[];
+  readonly numberFormats?: NumberFormatMatrix;
+  readonly formatting?: readonly (readonly RangeFormatting[])[];
+}
+
 export interface SelectionResult {
   readonly workbook: string;
   readonly sheet: string;
@@ -136,5 +160,6 @@ export interface WorkbookAdapter {
   getWorkbookContext(options: WorkbookContextOptions): Promise<WorkbookContextResult>;
   getSelection(): Promise<SelectionResult>;
   getRange(input: GetRangeInput): Promise<GetRangeResult>;
+  scanFindRange(input: FindCellScanInput): Promise<FindCellScanResult>;
   setRange(input: SetRangeInput): Promise<SetRangeResult>;
 }

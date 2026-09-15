@@ -11,6 +11,8 @@
  */
 import { parseRangeAddress } from "./a1";
 import type {
+  FindCellScanInput,
+  FindCellScanResult,
   FormulaMatrix,
   GetRangeInput,
   GetRangeResult,
@@ -263,6 +265,75 @@ export class OfficeWorkbookAdapter implements WorkbookAdapter {
           : {}),
         ...(formatting
           ? { formatting: formatting.map((row) => row.map(readRangeFormatting)) }
+          : {}),
+      };
+    });
+  }
+
+  async scanFindRange(input: FindCellScanInput): Promise<FindCellScanResult> {
+    const target = parseRangeAddress(input.range);
+    return this.#run(async (context) => {
+      const workbook = context.workbook;
+      const worksheet = workbook.worksheets.getItem(input.sheet);
+      const range = worksheet.getRange(target.address);
+      // Formatting is itself searchable, so this geometry must include cells
+      // used only by formatting and match getWorkbookContext's find index.
+      const usedRange = worksheet.getUsedRangeOrNullObject();
+      const loadProperties = ["address", "rowIndex", "columnIndex", "rowCount", "columnCount"];
+      if (input.type === "value" || input.type === "error") loadProperties.push("values");
+      if (input.type === "formula") loadProperties.push("formulas");
+      if (input.type === "error") loadProperties.push("valueTypes");
+      if (input.type === "format") loadProperties.push("numberFormat");
+
+      const formulaAreas = input.type === "formula" ? exactFormulaAreas(range) : undefined;
+      const formatting =
+        input.type === "format"
+          ? Array.from({ length: target.rowCount }, (_, row) =>
+              Array.from(
+                { length: target.columnCount },
+                (_, column) => range.getCell(row, column).format,
+              ),
+            )
+          : undefined;
+      workbook.load("name");
+      worksheet.load("id,name");
+      usedRange.load("isNullObject,address");
+      range.load(loadProperties.join(","));
+      formulaAreas?.load("isNullObject");
+      for (const row of formatting ?? []) {
+        for (const format of row) loadRangeFormatting(format);
+      }
+      await context.sync();
+
+      let formulaRanges: readonly Excel.Range[] = [];
+      if (formulaAreas && !formulaAreas.isNullObject) {
+        formulaAreas.areas.load(
+          "items/rowIndex,items/columnIndex,items/rowCount,items/columnCount",
+        );
+        await context.sync();
+        formulaRanges = formulaAreas.areas.items;
+      }
+
+      return {
+        workbook: workbook.name,
+        sheet: worksheet.name,
+        sheetId: worksheet.id,
+        sheetGeometry: usedRange.isNullObject ? null : localAddress(usedRange.address),
+        address: localAddress(range.address),
+        rowCount: range.rowCount,
+        columnCount: range.columnCount,
+        ...(input.type === "value" || input.type === "error"
+          ? { values: cloneMatrix(range.values) }
+          : {}),
+        ...(input.type === "formula" ? { formulas: exactFormulaMatrix(range, formulaRanges) } : {}),
+        ...(input.type === "error"
+          ? { valueTypes: range.valueTypes.map((row) => row.map(String)) }
+          : {}),
+        ...(input.type === "format"
+          ? {
+              numberFormats: cloneMatrix(range.numberFormat),
+              formatting: formatting?.map((row) => row.map(readRangeFormatting)) ?? [],
+            }
           : {}),
       };
     });

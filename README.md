@@ -34,7 +34,7 @@ Go build/module caches и npm cache дочерних команд находят
 
 Проверка схем OpenSpec отдельно: `openspec validate build-excel-live-mcp-mvp --strict`. Это не заменяет проверки работающего Excel.
 
-Контракт, именование параметров и границы валидации описаны в [документации протокола](docs/protocol.md). Go и TypeScript проверяют один набор из 142 valid/invalid примеров; дополнительные тесты проверяют регистрацию MCP и отклонение некорректных сообщений. После изменения `shared/schemas/protocol.json` обновите типы: `npm --prefix addin run generate:protocol`.
+Контракт, именование параметров и границы валидации описаны в [документации протокола](docs/protocol.md). Go и TypeScript проверяют один набор из 166 valid/invalid примеров; дополнительные тесты проверяют регистрацию MCP и отклонение некорректных сообщений. После изменения `shared/schemas/protocol.json` обновите типы: `npm --prefix addin run generate:protocol`.
 
 Граница возобновления открытой workbook после рестарта relay описана в [документации session continuity](docs/session-continuity.md). Перезапуск Add-in или повторное открытие файла создают новую session и не переносят recovery по совпадению имени.
 

@@ -3717,6 +3717,292 @@
         }
       ]
     },
+    "find_page": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/identifier"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "value",
+            "formula",
+            "sheet",
+            "named_range",
+            "table",
+            "chart",
+            "format",
+            "error"
+          ]
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "workbook",
+            "sheet"
+          ]
+        },
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "cell" },
+                  "sheet": { "type": "string", "minLength": 1 },
+                  "sheet_id": { "$ref": "#/$defs/office_object_id" },
+                  "address": { "$ref": "#/$defs/cell" },
+                  "value": {
+                    "oneOf": [
+                      { "type": "string" },
+                      { "type": "number" },
+                      { "type": "boolean" }
+                    ]
+                  }
+                },
+                "required": ["kind", "sheet", "sheet_id", "address", "value"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "cell" },
+                  "sheet": { "type": "string", "minLength": 1 },
+                  "sheet_id": { "$ref": "#/$defs/office_object_id" },
+                  "address": { "$ref": "#/$defs/cell" },
+                  "formula": { "type": "string", "minLength": 1 }
+                },
+                "required": ["kind", "sheet", "sheet_id", "address", "formula"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "cell" },
+                  "sheet": { "type": "string", "minLength": 1 },
+                  "sheet_id": { "$ref": "#/$defs/office_object_id" },
+                  "address": { "$ref": "#/$defs/cell" },
+                  "format": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "field": {
+                        "type": "string",
+                        "enum": [
+                          "font.name",
+                          "font.size",
+                          "font.bold",
+                          "font.italic",
+                          "font.underline",
+                          "font.color",
+                          "fill.color",
+                          "number_format",
+                          "horizontal_alignment",
+                          "vertical_alignment",
+                          "wrap_text"
+                        ]
+                      },
+                      "value": {
+                        "oneOf": [
+                          { "type": "string" },
+                          { "type": "number" },
+                          { "type": "boolean" }
+                        ]
+                      }
+                    },
+                    "required": ["field", "value"]
+                  }
+                },
+                "required": ["kind", "sheet", "sheet_id", "address", "format"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "cell" },
+                  "sheet": { "type": "string", "minLength": 1 },
+                  "sheet_id": { "$ref": "#/$defs/office_object_id" },
+                  "address": { "$ref": "#/$defs/cell" },
+                  "error": { "type": "string", "minLength": 1 }
+                },
+                "required": ["kind", "sheet", "sheet_id", "address", "error"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "sheet" },
+                  "id": { "$ref": "#/$defs/office_object_id" },
+                  "name": { "type": "string", "minLength": 1 },
+                  "visibility": { "type": "string", "minLength": 1 }
+                },
+                "required": ["kind", "id", "name", "visibility"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "named_range" },
+                  "name": { "type": "string", "minLength": 1 },
+                  "scope": { "type": "string", "minLength": 1 },
+                  "sheet": { "type": "string", "minLength": 1 }
+                },
+                "required": ["kind", "name", "scope"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "table" },
+                  "id": { "$ref": "#/$defs/office_object_id" },
+                  "name": { "type": "string", "minLength": 1 },
+                  "sheet": { "type": "string", "minLength": 1 }
+                },
+                "required": ["kind", "id", "name", "sheet"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "chart" },
+                  "id": { "$ref": "#/$defs/office_object_id" },
+                  "name": { "type": "string", "minLength": 1 },
+                  "sheet": { "type": "string", "minLength": 1 },
+                  "chart_type": { "type": "string", "minLength": 1 }
+                },
+                "required": ["kind", "id", "name", "sheet", "chart_type"]
+              }
+            ]
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "next_cursor": {
+          "$ref": "#/$defs/token"
+        }
+      },
+      "required": ["session", "type", "query", "scope", "matches", "truncated"],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "scope": { "const": "sheet" } },
+            "required": ["scope"]
+          },
+          "then": { "required": ["sheet"] },
+          "else": { "not": { "required": ["sheet"] } }
+        },
+        {
+          "if": {
+            "properties": { "truncated": { "const": true } },
+            "required": ["truncated"]
+          },
+          "then": { "required": ["next_cursor"] },
+          "else": { "not": { "required": ["next_cursor"] } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "value" } }, "required": ["type"] },
+          "then": {
+            "properties": {
+              "matches": {
+                "items": {
+                  "properties": { "kind": { "const": "cell" } },
+                  "required": ["kind", "value"]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "formula" } }, "required": ["type"] },
+          "then": {
+            "properties": {
+              "matches": {
+                "items": {
+                  "properties": { "kind": { "const": "cell" } },
+                  "required": ["kind", "formula"]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "format" } }, "required": ["type"] },
+          "then": {
+            "properties": {
+              "matches": {
+                "items": {
+                  "properties": { "kind": { "const": "cell" } },
+                  "required": ["kind", "format"]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "error" } }, "required": ["type"] },
+          "then": {
+            "properties": {
+              "matches": {
+                "items": {
+                  "properties": { "kind": { "const": "cell" } },
+                  "required": ["kind", "error"]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "sheet" } }, "required": ["type"] },
+          "then": {
+            "properties": {
+              "matches": { "items": { "properties": { "kind": { "const": "sheet" } } } }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "type": { "const": "named_range" } },
+            "required": ["type"]
+          },
+          "then": {
+            "properties": {
+              "matches": {
+                "items": { "properties": { "kind": { "const": "named_range" } } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "table" } }, "required": ["type"] },
+          "then": {
+            "properties": {
+              "matches": { "items": { "properties": { "kind": { "const": "table" } } } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "chart" } }, "required": ["type"] },
+          "then": {
+            "properties": {
+              "matches": { "items": { "properties": { "kind": { "const": "chart" } } } }
+            }
+          }
+        }
+      ]
+    },
     "range_page": {
       "type": "object",
       "additionalProperties": false,

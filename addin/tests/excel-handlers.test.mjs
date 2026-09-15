@@ -36,6 +36,19 @@ function fakeAdapter() {
           values: [[input.range]],
         };
       },
+      async scanFindRange(input) {
+        calls.push(["find-range", input]);
+        return {
+          workbook: "Book.xlsx",
+          sheet: input.sheet,
+          sheetId: "sheet-data",
+          sheetGeometry: "A1",
+          address: input.range,
+          rowCount: 1,
+          columnCount: 1,
+          values: [["needle"]],
+        };
+      },
       async setRange(input) {
         calls.push(["set", input]);
         return { sheet: input.sheet, address: input.range, rowCount: 1, columnCount: 1 };
@@ -70,6 +83,7 @@ test("read handler table exposes context, selection and targeted range reads", a
   const fake = fakeAdapter();
   const handlers = createReadHandlers(fake.adapter);
   assert.deepEqual(Object.keys(handlers).sort(), [
+    "find",
     "get_range",
     "get_selection",
     "get_workbook_context",
@@ -239,6 +253,73 @@ test("range handler preserves expired and invalid cursor error codes", async () 
     );
     assert.equal(fake.calls.length, 0, `${code} must fail before Office.js`);
   }
+});
+
+test("find handler publishes a bounded cell result through find cursor transport", async () => {
+  const fake = fakeAdapter();
+  fake.adapter.getWorkbookContext = async (options) => {
+    fake.calls.push(["context", options]);
+    return {
+      workbook: "Book.xlsx",
+      activeSheet: "Data",
+      sheets: [
+        {
+          id: "sheet-data",
+          name: "Data",
+          position: 0,
+          visibility: "Hidden",
+          usedRange: { address: "A1", rowCount: 1, columnCount: 1 },
+        },
+      ],
+    };
+  };
+  const pagination = {
+    async limits() {
+      return { maxCells: 100, maxBytes: 10_000 };
+    },
+    async consume() {
+      throw new Error("must not consume a range cursor");
+    },
+    async save() {
+      throw new Error("must not save a range cursor");
+    },
+    async consumeCursor() {
+      throw new Error("must not consume a find cursor");
+    },
+    async saveCursor() {
+      throw new Error("must not save a completed find page");
+    },
+    async remove() {},
+  };
+  const outcome = await createReadHandlers(fake.adapter, pagination).find({
+    args: { type: "value", query: "need" },
+    session: "session-a",
+    tool: "find",
+    requestId: "request-a",
+    nonce: "nonce-a",
+    deliveryId: "delivery-a",
+  });
+
+  assert.deepEqual(outcome.result, {
+    session: "session-a",
+    type: "value",
+    query: "need",
+    scope: "workbook",
+    matches: [
+      {
+        kind: "cell",
+        sheet: "Data",
+        sheet_id: "sheet-data",
+        address: "A1",
+        value: "needle",
+      },
+    ],
+    truncated: false,
+  });
+  assert.deepEqual(fake.calls, [
+    ["context", { includeSelection: false, includeObjects: false }],
+    ["find-range", { sheet: "Data", range: "A1", type: "value" }],
+  ]);
 });
 
 test("CELL_TOO_LARGE fits the host minimum envelope without truncating the cell", async () => {

@@ -52,6 +52,14 @@ refresh — изменение. Регистрация схем не публи�
   update — `source_range`. `rule` содержит типоспецифичные JSON-настройки
   conditional formatting/data validation, а не исполняемый код.
 - `find`: `scope: sheet` требует `sheet`; область workbook его не принимает.
+  Поиск поддерживает `value`, `formula`, `sheet`, `named_range`, `table`,
+  `chart`, `format` и `error`. Текстовые запросы сопоставляются как
+  регистронезависимая подстрока. Для `format` используется точная грамматика
+  `field=value`: `font.name`, `font.size`, `font.bold`, `font.italic`,
+  `font.underline`, `font.color`, `fill.color`, `number_format`,
+  `horizontal_alignment`, `vertical_alignment` или `wrap_text`.
+  Непросмотренная часть всегда обозначается `truncated: true` вместе с
+  `next_cursor`; следующий вызов повторяет type/query/scope/sheet без изменений.
 
 ## Исход и восстановление
 

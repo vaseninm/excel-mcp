@@ -2,6 +2,14 @@ import { type CommandHandler, NormalizedError } from "../bridge/dispatcher";
 import { A1AddressError } from "./a1";
 import { isCursorExpired, isCursorInvalid } from "./cursor";
 import {
+  FindInputError,
+  FindMatchTooLargeError,
+  type FindPaginationBackend,
+  type FindScope,
+  type FindType,
+  readFindPage,
+} from "./find";
+import {
   ExcelAdapterCapabilityError,
   ExcelAdapterInputError,
   validateSetRangeInput,
@@ -25,8 +33,10 @@ import type {
 /** Read operations expose only compact metadata or explicitly requested cells. */
 export function createReadHandlers(
   adapter: WorkbookAdapter,
-  pagination?: RangePaginationBackend,
-): Readonly<Record<"get_workbook_context" | "get_selection" | "get_range", CommandHandler>> {
+  pagination?: RangePaginationBackend & FindPaginationBackend,
+): Readonly<
+  Record<"get_workbook_context" | "get_selection" | "get_range" | "find", CommandHandler>
+> {
   return {
     get_workbook_context: async ({ args }) => {
       return readOutcome(
@@ -96,6 +106,50 @@ export function createReadHandlers(
         }
       }
       return readOutcome(adapter.getRange(input));
+    },
+    find: async (context) => {
+      if (pagination === undefined) {
+        throw new NormalizedError("API_NOT_SUPPORTED", "Find requires bounded cursor support");
+      }
+      const { args } = context;
+      try {
+        return {
+          result: await readFindPage(
+            context,
+            {
+              type: findType(args.type),
+              query: requiredString(args.query, "query"),
+              scope: findScope(args.scope),
+              ...(args.sheet === undefined ? {} : { sheet: requiredString(args.sheet, "sheet") }),
+              ...(args.cursor === undefined
+                ? {}
+                : { cursor: requiredString(args.cursor, "cursor") }),
+            },
+            adapter,
+            pagination,
+          ),
+        };
+      } catch (error) {
+        if (error instanceof FindInputError || error instanceof A1AddressError) {
+          throw new NormalizedError("INVALID_ARGUMENTS", error.message);
+        }
+        if (error instanceof FindMatchTooLargeError) {
+          throw new NormalizedError("CELL_TOO_LARGE", error.message, {
+            details: {
+              address: error.address,
+              required_bytes: error.requiredBytes,
+              limit_bytes: error.limitBytes,
+            },
+          });
+        }
+        if (isCursorExpired(error)) {
+          throw new NormalizedError("CURSOR_EXPIRED", (error as Error).message);
+        }
+        if (isCursorInvalid(error)) {
+          throw new NormalizedError("CURSOR_INVALID", (error as Error).message);
+        }
+        return readOutcome(Promise.reject(error));
+      }
     },
   };
 }
@@ -260,6 +314,28 @@ function requiredString(value: unknown, name: string): string {
     throw notApplied("INVALID_ARGUMENTS", `${name} must be a non-empty string`);
   }
   return value;
+}
+
+function findScope(value: unknown): FindScope {
+  if (value === undefined || value === "workbook") return "workbook";
+  if (value === "sheet") return value;
+  throw new NormalizedError("INVALID_ARGUMENTS", "scope must be workbook or sheet");
+}
+
+function findType(value: unknown): FindType {
+  if (
+    value === "value" ||
+    value === "formula" ||
+    value === "sheet" ||
+    value === "named_range" ||
+    value === "table" ||
+    value === "chart" ||
+    value === "format" ||
+    value === "error"
+  ) {
+    return value;
+  }
+  throw new NormalizedError("INVALID_ARGUMENTS", "type is not a supported find type");
 }
 
 const defaultRangeIncludes: readonly RangeInclude[] = ["values", "formulas"];

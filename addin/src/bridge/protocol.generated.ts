@@ -347,6 +347,13 @@ export type OperationStatus = {
 };
 /**
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "find_page".
+ */
+export type FindPage = {
+  [k: string]: unknown | undefined;
+};
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
  * via the `definition` "range_page".
  */
 export type RangePage = {

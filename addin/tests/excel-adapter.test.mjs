@@ -289,6 +289,10 @@ function fakeReadExcel() {
         ["0", "0.00"],
         ["0", "General"],
       ],
+      valueTypes: [
+        ["Double", "Double"],
+        ["Double", "Error"],
+      ],
       format: {
         horizontalAlignment: "Right",
         verticalAlignment: "Center",
@@ -488,6 +492,28 @@ test("getWorkbookContext optionally returns compact object identities without ce
   assert.equal(JSON.stringify(result).includes("LocalConstant"), false);
   assert.equal(JSON.stringify(result).includes("TaxRate"), false);
   assert.equal(excel.state.syncs, 2, "object metadata shares the used-range metadata batch");
+});
+
+test("scanFindRange loads error values and native value types in one bounded range", async () => {
+  const excel = fakeReadExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.scanFindRange({
+    sheet: "Data Sheet",
+    range: "A1:B2",
+    type: "error",
+  });
+
+  assert.deepEqual(result.values, [
+    [1, 2],
+    [3, "=literal"],
+  ]);
+  assert.deepEqual(result.valueTypes, [
+    ["Double", "Double"],
+    ["Double", "Error"],
+  ]);
+  assert.equal(result.sheetId, "sheet-data");
+  assert.equal(result.sheetGeometry, "A1:C8");
+  assert.equal(result.address, "A1:B2");
 });
 
 test("getSelection reads live state every time and separates formulas from constants", async () => {

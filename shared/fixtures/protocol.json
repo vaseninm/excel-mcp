@@ -2003,6 +2003,122 @@
     }
   },
   {
+    "name": "find formula page preserves explicit continuation",
+    "schema": "find_page",
+    "valid": true,
+    "data": {
+      "session": "session-a",
+      "type": "formula",
+      "query": "VLOOKUP",
+      "scope": "workbook",
+      "matches": [
+        {
+          "kind": "cell",
+          "sheet": "Data",
+          "sheet_id": "sheet-data",
+          "address": "B7",
+          "formula": "=VLOOKUP(A7,Lookup!A:B,2,FALSE)"
+        }
+      ],
+      "truncated": true,
+      "next_cursor": "cursor-find-a"
+    }
+  },
+  {
+    "name": "find metadata final page",
+    "schema": "find_page",
+    "valid": true,
+    "data": {
+      "session": "session-a",
+      "type": "chart",
+      "query": "sales",
+      "scope": "sheet",
+      "sheet": "Dashboard",
+      "matches": [
+        {
+          "kind": "chart",
+          "id": "chart-sales",
+          "name": "Sales chart",
+          "sheet": "Dashboard",
+          "chart_type": "ColumnClustered"
+        }
+      ],
+      "truncated": false
+    }
+  },
+  {
+    "name": "find format match uses canonical field value",
+    "schema": "find_page",
+    "valid": true,
+    "data": {
+      "session": "session-a",
+      "type": "format",
+      "query": "font.bold=true",
+      "scope": "workbook",
+      "matches": [
+        {
+          "kind": "cell",
+          "sheet": "Data",
+          "sheet_id": "sheet-data",
+          "address": "A1",
+          "format": {
+            "field": "font.bold",
+            "value": true
+          }
+        }
+      ],
+      "truncated": false
+    }
+  },
+  {
+    "name": "find truncated page requires cursor",
+    "schema": "find_page",
+    "valid": false,
+    "data": {
+      "session": "session-a",
+      "type": "value",
+      "query": "needle",
+      "scope": "workbook",
+      "matches": [],
+      "truncated": true
+    }
+  },
+  {
+    "name": "find workbook scope forbids sheet",
+    "schema": "find_page",
+    "valid": false,
+    "data": {
+      "session": "session-a",
+      "type": "sheet",
+      "query": "data",
+      "scope": "workbook",
+      "sheet": "Data",
+      "matches": [],
+      "truncated": false
+    }
+  },
+  {
+    "name": "find page rejects a result kind for another search type",
+    "schema": "find_page",
+    "valid": false,
+    "data": {
+      "session": "session-a",
+      "type": "formula",
+      "query": "sales",
+      "scope": "workbook",
+      "matches": [
+        {
+          "kind": "chart",
+          "id": "chart-sales",
+          "name": "Sales chart",
+          "sheet": "Dashboard",
+          "chart_type": "ColumnClustered"
+        }
+      ],
+      "truncated": false
+    }
+  },
+  {
     "name": "range first page accepts macOS braced GUID sheet ID",
     "schema": "range_page",
     "valid": true,
