@@ -237,6 +237,13 @@ function fakeReadExcel() {
     selectedCalls: 0,
     rangeCalls: [],
     supportsFormulaMask: true,
+    dependencyMethods: { precedents: true, dependents: true },
+    dependencyAddresses: {
+      precedents: ["'Data Sheet'!A1", "Inputs!B2:B3"],
+      dependents: ["'Data Sheet'!D4"],
+    },
+    dependencyErrors: { precedents: null, dependents: null },
+    pendingSyncError: null,
     selected: {
       address: "'Data Sheet'!B2:C3",
       rowIndex: 1,
@@ -312,6 +319,32 @@ function fakeReadExcel() {
         { rowIndex: 1, columnIndex: 0, rowCount: 1, columnCount: 1 },
       ],
     },
+    inspect: {
+      address: "'Data Sheet'!B2",
+      rowIndex: 1,
+      columnIndex: 1,
+      rowCount: 1,
+      columnCount: 1,
+      values: [[20]],
+      formulas: [["=A1+1"]],
+      valueTypes: [["Double"]],
+      numberFormat: [["0"]],
+      format: {
+        horizontalAlignment: "Right",
+        verticalAlignment: "Center",
+        wrapText: false,
+        font: {
+          name: "Aptos",
+          size: 11,
+          bold: false,
+          italic: false,
+          underline: "None",
+          color: null,
+        },
+        fill: { color: null },
+      },
+      formulaAreas: [{ rowIndex: 1, columnIndex: 1, rowCount: 1, columnCount: 1 }],
+    },
   };
   const loadable = (value) => ({ ...value, load() {} });
   const collection = (items) => ({ items: items.map(loadable), load() {} });
@@ -379,12 +412,26 @@ function fakeReadExcel() {
           },
         });
     }
+    if (source === state.inspect) {
+      if (state.dependencyMethods.precedents) {
+        range.getDirectPrecedents = () => {
+          state.pendingSyncError = state.dependencyErrors.precedents;
+          return loadable({ addresses: [...state.dependencyAddresses.precedents] });
+        };
+      }
+      if (state.dependencyMethods.dependents) {
+        range.getDirectDependents = () => {
+          state.pendingSyncError = state.dependencyErrors.dependents;
+          return loadable({ addresses: [...state.dependencyAddresses.dependents] });
+        };
+      }
+    }
     return range;
   };
   for (const sheet of sheets) {
     sheet.getRange = (address) => {
       state.rangeCalls.push([sheet.name, address]);
-      return readableRange(state.range, sheet);
+      return readableRange(address === "B2" ? state.inspect : state.range, sheet);
     };
   }
   const run = async (batch) => {
@@ -414,6 +461,11 @@ function fakeReadExcel() {
       workbook,
       async sync() {
         state.syncs += 1;
+        if (state.pendingSyncError) {
+          const error = state.pendingSyncError;
+          state.pendingSyncError = null;
+          throw error;
+        }
       },
     });
   };
@@ -686,4 +738,132 @@ test("getRange rejects invalid or qualified A1 input before Excel.run", async ()
     );
     assert.equal(excel.state.runs, 0, range);
   }
+});
+
+test("inspectFormula returns exact formula/value and independent direct dependencies", async () => {
+  const excel = fakeReadExcel();
+  excel.state.dependencyErrors.dependents = Object.assign(new Error("no dependents"), {
+    code: "ItemNotFound",
+  });
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.inspectFormula({ sheet: "Data Sheet", cell: "$B$2" });
+
+  assert.deepEqual(result, {
+    workbook: "Budget.xlsx",
+    sheet: "Data Sheet",
+    sheetId: "sheet-data",
+    cell: "B2",
+    formula: "=A1+1",
+    isFormula: true,
+    value: 20,
+    valueType: "Double",
+    precedents: {
+      status: "available",
+      scope: "direct",
+      ranges: ["'Data Sheet'!A1", "Inputs!B2:B3"],
+    },
+    dependents: { status: "none", scope: "direct", ranges: [] },
+  });
+  assert.deepEqual(excel.state.rangeCalls, [
+    ["Data Sheet", "B2"],
+    ["Data Sheet", "B2"],
+    ["Data Sheet", "B2"],
+  ]);
+  assert.equal(excel.state.runs, 3);
+});
+
+test("inspectFormula keeps literal equals text distinct and reports missing APIs", async () => {
+  const excel = fakeReadExcel();
+  excel.state.inspect.values = [["=literal"]];
+  excel.state.inspect.formulas = [["=literal"]];
+  excel.state.inspect.valueTypes = [["String"]];
+  excel.state.inspect.formulaAreas = [];
+  excel.state.dependencyMethods = { precedents: false, dependents: false };
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.inspectFormula({ sheet: "Data Sheet", cell: "B2" });
+
+  assert.equal(result.formula, null);
+  assert.equal(result.isFormula, false);
+  assert.equal(result.value, "=literal");
+  assert.deepEqual(result.precedents, {
+    status: "unsupported",
+    scope: "direct",
+    limitation: {
+      code: "API_NOT_SUPPORTED",
+      message: "Direct precedents require ExcelApi 1.12",
+      requirementSet: "ExcelApi 1.12",
+    },
+  });
+  assert.equal(result.dependents.status, "unsupported");
+});
+
+test("inspectFormula contains one dependency failure without losing the other side", async () => {
+  const excel = fakeReadExcel();
+  excel.state.dependencyErrors.precedents = Object.assign(new Error("host failure"), {
+    code: "GeneralException",
+  });
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.inspectFormula({ sheet: "Data Sheet", cell: "B2" });
+
+  assert.deepEqual(result.precedents, {
+    status: "error",
+    scope: "direct",
+    error: {
+      code: "OFFICEJS_ERROR",
+      message: "Direct precedents lookup failed: host failure",
+    },
+  });
+  assert.deepEqual(result.dependents, {
+    status: "available",
+    scope: "direct",
+    ranges: ["'Data Sheet'!D4"],
+  });
+  assert.equal(result.formula, "=A1+1");
+  assert.equal(result.value, 20);
+});
+
+test("inspectFormula probes the distinct direct dependency requirement sets", async () => {
+  const excel = fakeReadExcel();
+  const versions = [];
+  const previousOffice = globalThis.Office;
+  globalThis.Office = {
+    context: {
+      requirements: {
+        isSetSupported(name, version) {
+          assert.equal(name, "ExcelApi");
+          versions.push(version);
+          return version !== "1.13";
+        },
+      },
+    },
+  };
+  try {
+    const adapter = new OfficeWorkbookAdapter(excel.run);
+    const result = await adapter.inspectFormula({ sheet: "Data Sheet", cell: "B2" });
+    assert.equal(result.precedents.status, "available");
+    assert.deepEqual(result.dependents, {
+      status: "unsupported",
+      scope: "direct",
+      limitation: {
+        code: "API_NOT_SUPPORTED",
+        message: "Direct dependents require ExcelApi 1.13",
+        requirementSet: "ExcelApi 1.13",
+      },
+    });
+    assert.deepEqual(versions, ["1.9", "1.12", "1.13"]);
+    assert.equal(excel.state.runs, 2, "unsupported dependency direction must not call Excel.run");
+  } finally {
+    if (previousOffice === undefined) delete globalThis.Office;
+    else globalThis.Office = previousOffice;
+  }
+});
+
+test("inspectFormula rejects ranges before Excel.run", async () => {
+  const excel = fakeReadExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  await assert.rejects(
+    () => adapter.inspectFormula({ sheet: "Data Sheet", cell: "A1:B2" }),
+    ExcelAdapterInputError,
+  );
+  assert.equal(excel.state.runs, 0);
 });

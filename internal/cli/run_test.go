@@ -289,10 +289,10 @@ func TestMCPCommandLoadsCredentialAndRunsOnlyImplementedRegistry(t *testing.T) {
 	if credentialConfig.Directory != filepath.Join(state, "auth") || credentialConfig.ConfiguredSecret != "configured-secret" {
 		t.Fatalf("credential config = %+v", credentialConfig)
 	}
-	if len(serverConfig.Handlers) != 9 || serverConfig.Handlers["list_workbooks"] == nil || serverConfig.Handlers["switch_workbook"] == nil ||
+	if len(serverConfig.Handlers) != 10 || serverConfig.Handlers["list_workbooks"] == nil || serverConfig.Handlers["switch_workbook"] == nil ||
 		serverConfig.Handlers["get_operation_status"] == nil || serverConfig.Handlers["get_workbook_context"] == nil ||
 		serverConfig.Handlers["get_selection"] == nil || serverConfig.Handlers["get_range"] == nil ||
-		serverConfig.Handlers["find"] == nil ||
+		serverConfig.Handlers["find"] == nil || serverConfig.Handlers["inspect_formula"] == nil ||
 		serverConfig.Handlers["set_range"] == nil || serverConfig.Handlers["restore_operation"] == nil {
 		t.Fatalf("published handlers = %+v", serverConfig.Handlers)
 	}

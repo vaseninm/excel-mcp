@@ -140,6 +140,53 @@ export interface FindCellScanResult {
   readonly formatting?: readonly (readonly RangeFormatting[])[];
 }
 
+export interface InspectFormulaInput {
+  readonly sheet: string;
+  readonly cell: string;
+}
+
+export type FormulaDependency =
+  | {
+      readonly status: "available";
+      readonly scope: "direct";
+      readonly ranges: readonly string[];
+    }
+  | {
+      readonly status: "none";
+      readonly scope: "direct";
+      readonly ranges: readonly [];
+    }
+  | {
+      readonly status: "unsupported";
+      readonly scope: "direct";
+      readonly limitation: {
+        readonly code: "API_NOT_SUPPORTED";
+        readonly message: string;
+        readonly requirementSet: "ExcelApi 1.12" | "ExcelApi 1.13";
+      };
+    }
+  | {
+      readonly status: "error";
+      readonly scope: "direct";
+      readonly error: {
+        readonly code: "OFFICEJS_ERROR";
+        readonly message: string;
+      };
+    };
+
+export interface InspectFormulaResult {
+  readonly workbook: string;
+  readonly sheet: string;
+  readonly sheetId: string;
+  readonly cell: string;
+  readonly formula: string | null;
+  readonly isFormula: boolean;
+  readonly value: PrimitiveCellValue;
+  readonly valueType: string;
+  readonly precedents: FormulaDependency;
+  readonly dependents: FormulaDependency;
+}
+
 export interface SelectionResult {
   readonly workbook: string;
   readonly sheet: string;
@@ -161,5 +208,6 @@ export interface WorkbookAdapter {
   getSelection(): Promise<SelectionResult>;
   getRange(input: GetRangeInput): Promise<GetRangeResult>;
   scanFindRange(input: FindCellScanInput): Promise<FindCellScanResult>;
+  inspectFormula(input: InspectFormulaInput): Promise<InspectFormulaResult>;
   setRange(input: SetRangeInput): Promise<SetRangeResult>;
 }

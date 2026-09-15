@@ -2607,6 +2607,231 @@
       ],
       "description": "Inspect a formula with capability-aware dependency metadata."
     },
+    "formula_dependency_limitation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "const": "API_NOT_SUPPORTED"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requirement_set": {
+          "type": "string",
+          "enum": [
+            "ExcelApi 1.12",
+            "ExcelApi 1.13"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "requirement_set"
+      ]
+    },
+    "formula_dependency_error": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "const": "OFFICEJS_ERROR"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "formula_dependency": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "const": "available"
+            },
+            "scope": {
+              "const": "direct"
+            },
+            "ranges": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "status",
+            "scope",
+            "ranges"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "const": "none"
+            },
+            "scope": {
+              "const": "direct"
+            },
+            "ranges": {
+              "type": "array",
+              "maxItems": 0
+            }
+          },
+          "required": [
+            "status",
+            "scope",
+            "ranges"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "const": "unsupported"
+            },
+            "scope": {
+              "const": "direct"
+            },
+            "limitation": {
+              "$ref": "#/$defs/formula_dependency_limitation"
+            }
+          },
+          "required": [
+            "status",
+            "scope",
+            "limitation"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "const": "error"
+            },
+            "scope": {
+              "const": "direct"
+            },
+            "error": {
+              "$ref": "#/$defs/formula_dependency_error"
+            }
+          },
+          "required": [
+            "status",
+            "scope",
+            "error"
+          ]
+        }
+      ],
+      "description": "Capability-aware result for one direction of the direct formula dependency graph."
+    },
+    "inspect_formula_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workbook": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sheet_id": {
+          "$ref": "#/$defs/office_object_id"
+        },
+        "cell": {
+          "$ref": "#/$defs/cell"
+        },
+        "formula": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^="
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "is_formula": {
+          "type": "boolean"
+        },
+        "value": {
+          "$ref": "#/$defs/scalar"
+        },
+        "value_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "precedents": {
+          "$ref": "#/$defs/formula_dependency"
+        },
+        "dependents": {
+          "$ref": "#/$defs/formula_dependency"
+        }
+      },
+      "required": [
+        "workbook",
+        "sheet",
+        "sheet_id",
+        "cell",
+        "formula",
+        "is_formula",
+        "value",
+        "value_type",
+        "precedents",
+        "dependents"
+      ],
+      "not": {
+        "oneOf": [
+          {
+            "properties": {
+              "formula": {
+                "type": "string"
+              },
+              "is_formula": {
+                "const": false
+              }
+            },
+            "required": [
+              "formula",
+              "is_formula"
+            ]
+          },
+          {
+            "properties": {
+              "formula": {
+                "type": "null"
+              },
+              "is_formula": {
+                "const": true
+              }
+            },
+            "required": [
+              "formula",
+              "is_formula"
+            ]
+          }
+        ]
+      },
+      "description": "Exact formula/value inspection with independent direct dependency capability status."
+    },
     "tool_recalculate": {
       "type": "object",
       "additionalProperties": false,

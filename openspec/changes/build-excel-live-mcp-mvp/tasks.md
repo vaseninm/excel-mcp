@@ -77,7 +77,7 @@
 - [x] 7.4 Реализовать двумерное cell/byte-limited pagination с absolute chunk address, original range, `truncated` и `next_cursor`, проверяя размер полного сериализованного ответа.
 - [x] 7.5 Добавить optional CSV representation для больших value-only ranges с тем же continuation contract.
 - [x] 7.6 Реализовать `find` по value, formula, sheet, named range, table, chart, format и error с ограниченными результатами без silent truncation.
-- [ ] 7.7 Реализовать `inspect_formula` с formula/value и capability-aware precedents/dependents response.
+- [x] 7.7 Реализовать `inspect_formula` с formula/value и capability-aware precedents/dependents response.
 - [ ] 7.8 Добавить end-to-end performance harness для small range и selection без flaky микробенчмарков Go-only слоя.
 - [x] 7.9 Реализовать binding/TTL cursor, `CURSOR_INVALID`/`CURSOR_EXPIRED` и явный `CELL_TOO_LARGE` без silent truncation, пропуска ячейки или бесконечного продолжения.
 - [ ] 7.10 Проверить одну широкую строку, многострочный диапазон с длинными строками/formatting, oversized cell, JSON/CSV escaping и сборку всех chunks без пропусков/дубликатов.

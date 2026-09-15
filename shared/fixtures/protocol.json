@@ -307,6 +307,117 @@
     }
   },
   {
+    "name": "inspect_formula result preserves exact formula and direct dependencies",
+    "schema": "inspect_formula_result",
+    "valid": true,
+    "data": {
+      "workbook": "Budget.xlsx",
+      "sheet": "Revenue",
+      "sheet_id": "sheet-revenue",
+      "cell": "M42",
+      "formula": "=M10-M20-M30",
+      "is_formula": true,
+      "value": 124500,
+      "value_type": "Double",
+      "precedents": {
+        "status": "available",
+        "scope": "direct",
+        "ranges": [
+          "Revenue!M10",
+          "Revenue!M20",
+          "Revenue!M30"
+        ]
+      },
+      "dependents": {
+        "status": "none",
+        "scope": "direct",
+        "ranges": []
+      }
+    }
+  },
+  {
+    "name": "inspect_formula result keeps value when dependency APIs are partial",
+    "schema": "inspect_formula_result",
+    "valid": true,
+    "data": {
+      "workbook": "Budget.xlsx",
+      "sheet": "Revenue",
+      "sheet_id": "sheet-revenue",
+      "cell": "A1",
+      "formula": null,
+      "is_formula": false,
+      "value": "=literal",
+      "value_type": "String",
+      "precedents": {
+        "status": "unsupported",
+        "scope": "direct",
+        "limitation": {
+          "code": "API_NOT_SUPPORTED",
+          "message": "Direct precedents require ExcelApi 1.12",
+          "requirement_set": "ExcelApi 1.12"
+        }
+      },
+      "dependents": {
+        "status": "error",
+        "scope": "direct",
+        "error": {
+          "code": "OFFICEJS_ERROR",
+          "message": "Direct dependents lookup failed"
+        }
+      }
+    }
+  },
+  {
+    "name": "inspect_formula result rejects empty available dependencies",
+    "schema": "inspect_formula_result",
+    "valid": false,
+    "data": {
+      "workbook": "Budget.xlsx",
+      "sheet": "Revenue",
+      "sheet_id": "sheet-revenue",
+      "cell": "M42",
+      "formula": "=M10",
+      "is_formula": true,
+      "value": 1,
+      "value_type": "Double",
+      "precedents": {
+        "status": "available",
+        "scope": "direct",
+        "ranges": []
+      },
+      "dependents": {
+        "status": "none",
+        "scope": "direct",
+        "ranges": []
+      }
+    }
+  },
+  {
+    "name": "inspect_formula result rejects contradictory formula flag",
+    "schema": "inspect_formula_result",
+    "valid": false,
+    "data": {
+      "workbook": "Budget.xlsx",
+      "sheet": "Revenue",
+      "sheet_id": "sheet-revenue",
+      "cell": "M42",
+      "formula": "=M10",
+      "is_formula": false,
+      "value": 1,
+      "value_type": "Double",
+      "precedents": {
+        "status": "none",
+        "scope": "direct",
+        "ranges": []
+      },
+      "dependents": {
+        "status": "none",
+        "scope": "direct",
+        "ranges": []
+      }
+    }
+  },
+  {
     "name": "recalculate valid input",
     "schema": "tool_recalculate",
     "valid": true,

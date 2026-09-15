@@ -49,6 +49,33 @@ function fakeAdapter() {
           values: [["needle"]],
         };
       },
+      async inspectFormula(input) {
+        calls.push(["inspect-formula", input]);
+        return {
+          workbook: "Book.xlsx",
+          sheet: input.sheet,
+          sheetId: "sheet-data",
+          cell: input.cell,
+          formula: "=A1+1",
+          isFormula: true,
+          value: 2,
+          valueType: "Double",
+          precedents: {
+            status: "available",
+            scope: "direct",
+            ranges: ["Data!A1"],
+          },
+          dependents: {
+            status: "unsupported",
+            scope: "direct",
+            limitation: {
+              code: "API_NOT_SUPPORTED",
+              message: "Direct dependents require ExcelApi 1.13",
+              requirementSet: "ExcelApi 1.13",
+            },
+          },
+        };
+      },
       async setRange(input) {
         calls.push(["set", input]);
         return { sheet: input.sheet, address: input.range, rowCount: 1, columnCount: 1 };
@@ -87,6 +114,7 @@ test("read handler table exposes context, selection and targeted range reads", a
     "get_range",
     "get_selection",
     "get_workbook_context",
+    "inspect_formula",
   ]);
 
   await handlers.get_workbook_context({
@@ -117,6 +145,42 @@ test("read handler table exposes context, selection and targeted range reads", a
     ["selection"],
     ["range", { sheet: "Data", range: "A1:B2", include: ["values", "formulas"] }],
   ]);
+});
+
+test("inspect_formula handler delegates a cell and serializes capability metadata", async () => {
+  const fake = fakeAdapter();
+  const handler = createReadHandlers(fake.adapter).inspect_formula;
+  const outcome = await handler({
+    args: { sheet: "Data", cell: "B2" },
+    session: "session-a",
+    tool: "inspect_formula",
+  });
+
+  assert.deepEqual(fake.calls, [["inspect-formula", { sheet: "Data", cell: "B2" }]]);
+  assert.deepEqual(outcome.result, {
+    workbook: "Book.xlsx",
+    sheet: "Data",
+    sheet_id: "sheet-data",
+    cell: "B2",
+    formula: "=A1+1",
+    is_formula: true,
+    value: 2,
+    value_type: "Double",
+    precedents: {
+      status: "available",
+      scope: "direct",
+      ranges: ["Data!A1"],
+    },
+    dependents: {
+      status: "unsupported",
+      scope: "direct",
+      limitation: {
+        code: "API_NOT_SUPPORTED",
+        message: "Direct dependents require ExcelApi 1.13",
+        requirement_set: "ExcelApi 1.13",
+      },
+    },
+  });
 });
 
 test("context forwards an explicit object-listing request to the adapter", async () => {

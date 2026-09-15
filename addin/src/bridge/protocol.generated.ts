@@ -278,6 +278,39 @@ export type ToolFind = {
   cursor?: Token;
 };
 /**
+ * Capability-aware result for one direction of the direct formula dependency graph.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "formula_dependency".
+ */
+export type FormulaDependency =
+  | {
+      status: "available";
+      scope: "direct";
+      /**
+       * @minItems 1
+       */
+      ranges: [string, ...string[]];
+    }
+  | {
+      status: "none";
+      scope: "direct";
+      /**
+       * @maxItems 0
+       */
+      ranges: [];
+    }
+  | {
+      status: "unsupported";
+      scope: "direct";
+      limitation: FormulaDependencyLimitation;
+    }
+  | {
+      status: "error";
+      scope: "direct";
+      error: FormulaDependencyError;
+    };
+/**
  * Restricted Office.js fallback. Default preview never runs code. Execution requires force=true, operation_id and bound confirmation_token. Budgets:64KiB UTF-8 source,10000AST nodes/depth64,100000steps,1000iterations/hostcalls,10000cells,4MiB local data,1MiB result and10s deadline; arguments cannot disable budgets.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
@@ -737,6 +770,41 @@ export interface ToolInspectFormula {
   session?: Identifier;
   sheet: string;
   cell: Cell;
+}
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "formula_dependency_limitation".
+ */
+export interface FormulaDependencyLimitation {
+  code: "API_NOT_SUPPORTED";
+  message: string;
+  requirement_set: "ExcelApi 1.12" | "ExcelApi 1.13";
+}
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "formula_dependency_error".
+ */
+export interface FormulaDependencyError {
+  code: "OFFICEJS_ERROR";
+  message: string;
+}
+/**
+ * Exact formula/value inspection with independent direct dependency capability status.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "inspect_formula_result".
+ */
+export interface InspectFormulaResult {
+  workbook: string;
+  sheet: string;
+  sheet_id: OfficeObjectId;
+  cell: Cell;
+  formula: string | null;
+  is_formula: boolean;
+  value: Scalar;
+  value_type: string;
+  precedents: FormulaDependency;
+  dependents: FormulaDependency;
 }
 /**
  * Recalculate through Excel. Operation id protects state-changing execution from automatic retries.

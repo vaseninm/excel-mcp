@@ -282,7 +282,7 @@ func runMCP(ctx context.Context, arguments []string, stderr io.Writer, deps depe
 		"switch_workbook":      connection.SwitchWorkbookHandler(),
 		"get_operation_status": connection.OperationStatusHandler(),
 	}
-	for _, tool := range []string{"get_workbook_context", "get_selection", "get_range", "find", "set_range", "restore_operation"} {
+	for _, tool := range []string{"get_workbook_context", "get_selection", "get_range", "find", "inspect_formula", "set_range", "restore_operation"} {
 		handler, handlerErr := connection.Handler(tool)
 		if handlerErr != nil {
 			fmt.Fprintf(stderr, "excel-live-mcp mcp: %v\n", handlerErr)

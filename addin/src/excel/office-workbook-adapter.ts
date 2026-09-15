@@ -13,9 +13,12 @@ import { parseRangeAddress } from "./a1";
 import type {
   FindCellScanInput,
   FindCellScanResult,
+  FormulaDependency,
   FormulaMatrix,
   GetRangeInput,
   GetRangeResult,
+  InspectFormulaInput,
+  InspectFormulaResult,
   NumberFormatMatrix,
   PrimitiveCellValue,
   RangeFormatting,
@@ -339,6 +342,107 @@ export class OfficeWorkbookAdapter implements WorkbookAdapter {
     });
   }
 
+  async inspectFormula(input: InspectFormulaInput): Promise<InspectFormulaResult> {
+    const target = parseRangeAddress(input.cell);
+    if (target.rowCount !== 1 || target.columnCount !== 1) {
+      throw new ExcelAdapterInputError("inspect_formula cell must identify exactly one cell");
+    }
+
+    const base = await this.#run(async (context) => {
+      const workbook = context.workbook;
+      const worksheet = workbook.worksheets.getItem(input.sheet);
+      const range = worksheet.getRange(target.address);
+      const formulaAreas = exactFormulaAreas(range);
+
+      workbook.load("name");
+      worksheet.load("id,name");
+      range.load("address,rowIndex,columnIndex,rowCount,columnCount,values,formulas,valueTypes");
+      formulaAreas.load("isNullObject");
+      await context.sync();
+
+      let formulaRanges: readonly Excel.Range[] = [];
+      if (!formulaAreas.isNullObject) {
+        formulaAreas.areas.load(
+          "items/rowIndex,items/columnIndex,items/rowCount,items/columnCount",
+        );
+        await context.sync();
+        formulaRanges = formulaAreas.areas.items;
+      }
+
+      if (range.rowCount !== 1 || range.columnCount !== 1) {
+        throw new Error("Excel returned non-cell geometry for inspect_formula");
+      }
+      const value = primitiveCellValue(range.values[0]?.[0]);
+      const valueType = range.valueTypes[0]?.[0];
+      if (typeof valueType !== "string" || valueType.length === 0) {
+        throw new Error("Excel returned inspect_formula without a value type");
+      }
+      const formula = exactFormulaMatrix(range, formulaRanges)[0]?.[0] ?? null;
+      return {
+        workbook: workbook.name,
+        sheet: worksheet.name,
+        sheetId: worksheet.id,
+        cell: localAddress(range.address),
+        formula,
+        isFormula: formula !== null,
+        value,
+        valueType,
+      };
+    });
+
+    const precedents = await this.#inspectFormulaDependency(input, target.address, "precedents");
+    const dependents = await this.#inspectFormulaDependency(input, target.address, "dependents");
+    return { ...base, precedents, dependents };
+  }
+
+  async #inspectFormulaDependency(
+    input: InspectFormulaInput,
+    address: string,
+    direction: "precedents" | "dependents",
+  ): Promise<FormulaDependency> {
+    const requirementSet = direction === "precedents" ? "ExcelApi 1.12" : "ExcelApi 1.13";
+    const requirementVersion = direction === "precedents" ? "1.12" : "1.13";
+    const label = direction === "precedents" ? "Direct precedents" : "Direct dependents";
+    if (!supportsExcelApi(requirementVersion)) {
+      return unsupportedDependency(label, requirementSet);
+    }
+
+    try {
+      return await this.#run(async (context) => {
+        const worksheet = context.workbook.worksheets.getItem(input.sheet);
+        const range = worksheet.getRange(address);
+        const method =
+          direction === "precedents" ? range.getDirectPrecedents : range.getDirectDependents;
+        if (typeof method !== "function") {
+          return unsupportedDependency(label, requirementSet);
+        }
+
+        const areas = method.call(range);
+        areas.load("addresses");
+        await context.sync();
+        const ranges = areas.addresses.filter(
+          (dependencyAddress): dependencyAddress is string =>
+            typeof dependencyAddress === "string" && dependencyAddress.length > 0,
+        );
+        return ranges.length === 0
+          ? { status: "none", scope: "direct", ranges: [] }
+          : { status: "available", scope: "direct", ranges };
+      });
+    } catch (error) {
+      if (officeErrorCode(error) === "ItemNotFound") {
+        return { status: "none", scope: "direct", ranges: [] };
+      }
+      return {
+        status: "error",
+        scope: "direct",
+        error: {
+          code: "OFFICEJS_ERROR",
+          message: `${label} lookup failed: ${errorMessage(error)}`,
+        },
+      };
+    }
+  }
+
   async setRange(input: SetRangeInput): Promise<SetRangeResult> {
     const plan = prepareSetRange(input);
     return this.#run(async (context) => {
@@ -536,6 +640,50 @@ function localAddress(address: string): string {
 
 function cloneMatrix<T>(matrix: readonly (readonly T[])[]): T[][] {
   return matrix.map((row) => [...row]);
+}
+
+function primitiveCellValue(value: unknown): PrimitiveCellValue {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  ) {
+    return value;
+  }
+  throw new Error("Excel returned a non-scalar inspect_formula value");
+}
+
+function supportsExcelApi(version: "1.12" | "1.13"): boolean {
+  return (
+    typeof Office === "undefined" || Office.context.requirements.isSetSupported("ExcelApi", version)
+  );
+}
+
+function unsupportedDependency(
+  label: string,
+  requirementSet: "ExcelApi 1.12" | "ExcelApi 1.13",
+): FormulaDependency {
+  return {
+    status: "unsupported",
+    scope: "direct",
+    limitation: {
+      code: "API_NOT_SUPPORTED",
+      message: `${label} require ${requirementSet}`,
+      requirementSet,
+    },
+  };
+}
+
+function officeErrorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
+  return typeof error.code === "string" ? error.code : undefined;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error && error.message.length > 0
+    ? error.message
+    : "unknown Office.js error";
 }
 
 function exactFormulaAreas(range: Excel.Range): Excel.RangeAreas {

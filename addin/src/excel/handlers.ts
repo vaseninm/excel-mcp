@@ -23,6 +23,7 @@ import { RestoreConflictError, type SetRangeRecovery, type SetRangeRestorer } fr
 import type {
   FormulaMatrix,
   GetRangeInput,
+  InspectFormulaInput,
   NumberFormatMatrix,
   RangeInclude,
   SetRangeInput,
@@ -35,7 +36,10 @@ export function createReadHandlers(
   adapter: WorkbookAdapter,
   pagination?: RangePaginationBackend & FindPaginationBackend,
 ): Readonly<
-  Record<"get_workbook_context" | "get_selection" | "get_range" | "find", CommandHandler>
+  Record<
+    "get_workbook_context" | "get_selection" | "get_range" | "find" | "inspect_formula",
+    CommandHandler
+  >
 > {
   return {
     get_workbook_context: async ({ args }) => {
@@ -150,6 +154,28 @@ export function createReadHandlers(
         }
         return readOutcome(Promise.reject(error));
       }
+    },
+    inspect_formula: async ({ args }) => {
+      const input: InspectFormulaInput = {
+        sheet: requiredString(args.sheet, "sheet"),
+        cell: requiredString(args.cell, "cell"),
+      };
+      const outcome = await readOutcome(adapter.inspectFormula(input));
+      const result = outcome.result as Awaited<ReturnType<WorkbookAdapter["inspectFormula"]>>;
+      return {
+        result: {
+          workbook: result.workbook,
+          sheet: result.sheet,
+          sheet_id: result.sheetId,
+          cell: result.cell,
+          formula: result.formula,
+          is_formula: result.isFormula,
+          value: result.value,
+          value_type: result.valueType,
+          precedents: serializeFormulaDependency(result.precedents),
+          dependents: serializeFormulaDependency(result.dependents),
+        },
+      };
     },
   };
 }
@@ -400,4 +426,19 @@ async function readOutcome(result: Promise<unknown>): Promise<{ readonly result:
     }
     throw error;
   }
+}
+
+function serializeFormulaDependency(
+  dependency: Awaited<ReturnType<WorkbookAdapter["inspectFormula"]>>["precedents"],
+): unknown {
+  if (dependency.status !== "unsupported") return dependency;
+  return {
+    status: dependency.status,
+    scope: dependency.scope,
+    limitation: {
+      code: dependency.limitation.code,
+      message: dependency.limitation.message,
+      requirement_set: dependency.limitation.requirementSet,
+    },
+  };
 }
