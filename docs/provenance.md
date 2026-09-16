@@ -47,6 +47,15 @@ Go-модели `internal/relay` и `internal/sessions` написаны зан�
 
 Тесты `internal/sessions/registry_test.go` и `internal/sessions/registry_external_test.go` адаптируют scenario-by-scenario существенные multi-session/reconnect/timeout случаи из `python/tests/test_relay_multi_session.py` и дополняют их специфичными для нашего design проверками `possibly_dispatched`, неизвестного исхода mutation, bounded queues, stale delivery, конкурентной отмены и освобождения ресурсов. Это поведенческий порт тестовых сценариев, а не дословная копия Python test suite.
 
+## Адаптированные операции листов и структуры
+
+| Исходный путь и ревизия | Путь в нашем проекте | Что сохранено и изменено |
+| --- | --- | --- |
+| `addin/src/taskpane/services/OfficeService.ts` из `henrysouchien/excel-mcp` `6c912246232e80c282ab4f3d4fc5b27e9901dbe5` | `addin/src/excel/sheets.ts` | По отдельности адаптированы native create, rename, delete и activate worksheet: null-object lookup, проверка конфликта имени, same-name no-op, запрет удаления последнего листа и used-range metadata. Добавлены typed results, stable sheet id, workbook identity и dependency-injected `Excel.run`. |
+| тот же источник | `addin/src/excel/structure.ts` | По отдельности адаптированы native insert/delete rows и columns с направлениями `Down`/`Up`/`Right`/`Left`. Добавлены явный target sheet, null-object lookup, строгая проверка integer/count и границ сетки Excel до `Excel.run`. |
+
+Донорские unsigned restore tokens, backup-copy orchestration и preview из этих методов не переносились: destructive preview, подписанный recovery contract и snapshot lifecycle реализуются отдельно по разделу 10 OpenSpec. `addin/tests/structure-adapters.test.mjs` фиксирует наблюдаемое поведение перенесённых примитивов; публичные `modify_sheet` и `modify_structure` handlers на этом этапе не регистрируются.
+
 ## Планируемое переиспользование — ещё не перенесено
 
 Следующий список фиксирует источники для будущих согласованных блоков, а не утверждает наличие реализации.
@@ -60,7 +69,7 @@ Go-модели `internal/relay` и `internal/sessions` написаны зан�
 
 - `python/excel_mcp/mcp_server.py`, `python/excel_mcp/tool_registry.py` — поведенческий эталон для будущих частей Go MCP server и tool registry; не Python runtime нашего продукта.
 - `addin/src/taskpane/taskpane.ts` — выбранные SSE/reconnect/acknowledgement patterns.
-- `addin/src/taskpane/services/OfficeService.ts` — выбранные native Excel operations; snapshot-copy формул в A1 не переносится.
+- оставшиеся методы `addin/src/taskpane/services/OfficeService.ts` — только по отдельным будущим задачам; snapshot-copy формул в A1 не переносится.
 - `python/tests/test_http_transport.py`, `python/tests/test_workbook_tools.py` — тестовые сценарии для последующего поэтапного портирования.
 
 Небезопасный `new Function` из donor escape hatch не включается в продукт. Замена определена в design и не реализована одним лишь указанием источника.

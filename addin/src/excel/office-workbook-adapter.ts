@@ -10,6 +10,7 @@
  * It is intentionally not registered in the public dispatcher yet.
  */
 import { parseRangeAddress } from "./a1";
+import { ExcelAdapterCapabilityError, ExcelAdapterInputError } from "./errors";
 import {
   applyRangeFormatting,
   type PreparedRangeFormatting,
@@ -48,23 +49,7 @@ const copyTypes = {
   formats: "Formats",
 } as const satisfies Record<NonNullable<CopyRangeInput["mode"]>, string>;
 
-export class ExcelAdapterInputError extends Error {
-  readonly code = "INVALID_ARGUMENTS";
-
-  constructor(message: string) {
-    super(message);
-    this.name = "ExcelAdapterInputError";
-  }
-}
-
-export class ExcelAdapterCapabilityError extends Error {
-  readonly code = "API_NOT_SUPPORTED";
-
-  constructor(message: string) {
-    super(message);
-    this.name = "ExcelAdapterCapabilityError";
-  }
-}
+export { ExcelAdapterCapabilityError, ExcelAdapterInputError } from "./errors";
 
 type ExcelBatchRunner = <T>(batch: (context: Excel.RequestContext) => Promise<T>) => Promise<T>;
 
