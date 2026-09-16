@@ -535,7 +535,10 @@ export function createModifyStructureHandler(adapter: StructureAdapter): Command
         affectedRange = prepared.address;
       }
     } catch (error) {
-      if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
+      if (error instanceof A1AddressError) {
+        throw notApplied("RANGE_INVALID", error.message);
+      }
+      if (error instanceof ExcelAdapterInputError) {
         throw notApplied("INVALID_ARGUMENTS", error.message);
       }
       throw error;
@@ -633,7 +636,10 @@ export function createModifyStructureHandler(adapter: StructureAdapter): Command
       if (error instanceof ExcelSheetNotFoundError) {
         throw notApplied(error.code, error.message);
       }
-      if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
+      if (error instanceof A1AddressError) {
+        throw notApplied("RANGE_INVALID", error.message);
+      }
+      if (error instanceof ExcelAdapterInputError) {
         throw notApplied("INVALID_ARGUMENTS", error.message);
       }
       if (error instanceof ExcelAdapterCapabilityError) {

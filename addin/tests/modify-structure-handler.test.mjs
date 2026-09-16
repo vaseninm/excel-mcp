@@ -249,7 +249,7 @@ test("modify_structure rejects invalid geometry before calling its adapter", asy
   );
   await assert.rejects(
     () => handler(command({ action: "autofit_rows", sheet: "Data", range: "A:A" })),
-    (error) => error?.code === "INVALID_ARGUMENTS" && error?.mutationOutcome === "not_applied",
+    (error) => error?.code === "RANGE_INVALID" && error?.mutationOutcome === "not_applied",
   );
   await assert.rejects(
     () => handler(command({ action: "freeze_panes", sheet: "Data", range: "A1:A2" })),
@@ -257,7 +257,11 @@ test("modify_structure rejects invalid geometry before calling its adapter", asy
   );
   await assert.rejects(
     () => handler(command({ action: "freeze_panes", sheet: "Data", range: "A:A" })),
-    (error) => error?.code === "INVALID_ARGUMENTS" && error?.mutationOutcome === "not_applied",
+    (error) => error?.code === "RANGE_INVALID" && error?.mutationOutcome === "not_applied",
+  );
+  await assert.rejects(
+    () => handler(command({ action: "merge", sheet: "Data", range: "XFE1" })),
+    (error) => error?.code === "RANGE_INVALID" && error?.mutationOutcome === "not_applied",
   );
   assert.deepEqual(fake.calls, []);
 });
