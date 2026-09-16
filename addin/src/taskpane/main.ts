@@ -1,8 +1,8 @@
 // Taskpane entry point: pair with the local relay, then register this workbook
 // as a session and hold the command stream open.
 //
-// Compact reads and the recovery-gated set_range/restore_operation slice are
-// available after pairing.
+// Compact reads, sheet operations, and the recovery-gated
+// set_range/restore_operation slice are available after pairing.
 import "./taskpane.css";
 import { Dispatcher } from "../bridge/dispatcher";
 import { browserPairingStorage, type PairingCredential, PairingStore } from "../bridge/pairing";
@@ -10,6 +10,7 @@ import { RelayClient } from "../bridge/relay-client";
 import { AddinTransport, type TransportStatus, type WorkbookIdentity } from "../bridge/transport";
 import {
   createCopyRangeIntegrationHandler,
+  createModifySheetHandler,
   createReadHandlers,
   createRecalculateHandler,
   createRestoreOperationHandler,
@@ -22,6 +23,7 @@ import {
   OfficeRecoveryStore,
   SetRangeRecoveryCoordinator,
 } from "../excel/rollback";
+import { OfficeSheetAdapter } from "../excel/sheets";
 import { PairingController, type PairingState, type PairingView } from "./pairing-controller";
 
 function required<T extends Element>(id: string): T {
@@ -76,11 +78,13 @@ function mount(): void {
       return;
     }
     const adapter = new OfficeWorkbookAdapter();
+    const sheetAdapter = new OfficeSheetAdapter();
     const recoveryStore = new OfficeRecoveryStore();
     const recovery = new SetRangeRecoveryCoordinator({ store: recoveryStore, client });
     const restorer = new HostVerifiedSetRangeRestorer({ store: recoveryStore, client });
     const handlers = {
       ...createReadHandlers(adapter, client),
+      modify_sheet: createModifySheetHandler(sheetAdapter),
       recalculate: createRecalculateHandler(adapter),
       set_range: createSetRangeHandler(adapter, recovery),
       restore_operation: createRestoreOperationHandler(restorer),

@@ -2,6 +2,7 @@ import { type CommandHandler, NormalizedError } from "../bridge/dispatcher";
 import { assertValid, validateSchema } from "../bridge/protocol";
 import { A1AddressError } from "./a1";
 import { isCursorExpired, isCursorInvalid } from "./cursor";
+import { ExcelSheetNotFoundError } from "./errors";
 import {
   FindInputError,
   FindMatchTooLargeError,
@@ -21,6 +22,7 @@ import {
   readRangePage,
 } from "./range-pagination";
 import { RestoreConflictError, type SetRangeRecovery, type SetRangeRestorer } from "./rollback";
+import type { SheetAdapter } from "./sheets";
 import type {
   CopyRangeInput,
   FormulaMatrix,
@@ -319,6 +321,162 @@ function setRangeSummary(result: Awaited<ReturnType<WorkbookAdapter["setRange"]>
     changes.push(`${result.numberFormatCells} number-format cells`);
   }
   return `Updated ${result.address}: ${changes.join(", ")}`;
+}
+
+export function createModifySheetHandler(adapter: SheetAdapter): CommandHandler {
+  return async ({ args, operationId, session }) => {
+    const action = modifySheetAction(args.action);
+    const name = requiredString(args.name, "name");
+    if (action === "delete" && args.force !== true) {
+      return {
+        result: {
+          requires_confirmation: true,
+          session,
+          scope: "sheet",
+          sheet: name,
+          affected_object: name,
+          summary: `Delete sheet '${name}'`,
+          restore_supported: false,
+        },
+      };
+    }
+    if (!operationId) {
+      throw notApplied("INVALID_ARGUMENTS", "modify_sheet execution requires an operation id");
+    }
+
+    try {
+      switch (action) {
+        case "create": {
+          const result = await adapter.create({
+            name,
+            activate: optionalBoolean(args.activate, "activate") ?? true,
+          });
+          return appliedSheetResult({
+            success: true,
+            action,
+            workbook: result.workbook,
+            sheet: result.sheet,
+            sheet_id: result.sheetId,
+            active_sheet: result.activeSheet,
+            created: true,
+            summary: `Created sheet '${result.sheet}'`,
+          });
+        }
+        case "rename": {
+          const newName = requiredString(args.new_name, "new_name");
+          const result = await adapter.rename({ name, newName });
+          return appliedSheetResult({
+            success: true,
+            action,
+            workbook: result.workbook,
+            sheet: result.sheet,
+            sheet_id: result.sheetId,
+            active_sheet: result.activeSheet,
+            previous_sheet: result.previousSheet,
+            changed: result.renamed,
+            summary: result.renamed
+              ? `Renamed sheet '${result.previousSheet}' to '${result.sheet}'`
+              : `Sheet '${result.sheet}' already has the requested name`,
+          });
+        }
+        case "delete": {
+          const result = await adapter.delete(name);
+          return appliedSheetResult({
+            success: true,
+            action,
+            workbook: result.workbook,
+            sheet: result.sheet,
+            sheet_id: result.sheetId,
+            active_sheet: result.activeSheet,
+            deleted: true,
+            remaining_sheets: result.remainingSheets,
+            summary: `Deleted sheet '${result.sheet}'`,
+          });
+        }
+        case "activate": {
+          const result = await adapter.activate(name);
+          return appliedSheetResult({
+            success: true,
+            action,
+            workbook: result.workbook,
+            sheet: result.sheet,
+            sheet_id: result.sheetId,
+            active_sheet: result.activeSheet,
+            previous_sheet: result.previousSheet,
+            used_range:
+              result.usedRange === null
+                ? null
+                : {
+                    address: result.usedRange.address,
+                    row_count: result.usedRange.rowCount,
+                    column_count: result.usedRange.columnCount,
+                  },
+            summary: `Activated sheet '${result.sheet}'`,
+          });
+        }
+        case "hide":
+        case "unhide": {
+          const result = await adapter.setVisibility({ name, visible: action === "unhide" });
+          return appliedSheetResult({
+            success: true,
+            action,
+            workbook: result.workbook,
+            sheet: result.sheet,
+            sheet_id: result.sheetId,
+            active_sheet: result.activeSheet,
+            previous_visibility: result.previousVisibility,
+            visibility: result.visibility,
+            changed: result.changed,
+            summary: result.changed
+              ? `${action === "hide" ? "Hid" : "Unhid"} sheet '${result.sheet}'`
+              : `Sheet '${result.sheet}' is already ${result.visibility.toLowerCase()}`,
+          });
+        }
+      }
+    } catch (error) {
+      if (error instanceof ExcelSheetNotFoundError) {
+        throw notApplied(error.code, error.message);
+      }
+      if (error instanceof ExcelAdapterInputError) {
+        throw notApplied(error.code, error.message);
+      }
+      throw error;
+    }
+  };
+}
+
+function appliedSheetResult(result: Record<string, unknown>) {
+  return {
+    result,
+    mutation: {
+      outcome: "applied" as const,
+      recovery: { state: "unavailable" as const, reason: "recovery_not_supported" },
+    },
+  };
+}
+
+function modifySheetAction(
+  value: unknown,
+): "create" | "rename" | "delete" | "activate" | "hide" | "unhide" {
+  if (
+    value === "create" ||
+    value === "rename" ||
+    value === "delete" ||
+    value === "activate" ||
+    value === "hide" ||
+    value === "unhide"
+  ) {
+    return value;
+  }
+  throw notApplied("INVALID_ARGUMENTS", "modify_sheet action is not supported");
+}
+
+function optionalBoolean(value: unknown, name: string): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "boolean") {
+    throw notApplied("INVALID_ARGUMENTS", `${name} must be a boolean`);
+  }
+  return value;
 }
 
 export function createRecalculateHandler(adapter: WorkbookAdapter): CommandHandler {

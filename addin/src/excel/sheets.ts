@@ -55,7 +55,26 @@ export interface ActivateSheetResult extends SheetIdentityResult {
   };
 }
 
-export class OfficeSheetAdapter {
+export interface SetSheetVisibilityInput {
+  readonly name: string;
+  readonly visible: boolean;
+}
+
+export interface SetSheetVisibilityResult extends SheetIdentityResult {
+  readonly previousVisibility: string;
+  readonly visibility: "Visible" | "Hidden";
+  readonly changed: boolean;
+}
+
+export interface SheetAdapter {
+  create(input: CreateSheetInput): Promise<CreateSheetResult>;
+  rename(input: RenameSheetInput): Promise<RenameSheetResult>;
+  delete(name: string): Promise<DeleteSheetResult>;
+  activate(name: string): Promise<ActivateSheetResult>;
+  setVisibility(input: SetSheetVisibilityInput): Promise<SetSheetVisibilityResult>;
+}
+
+export class OfficeSheetAdapter implements SheetAdapter {
   readonly #run: ExcelBatchRunner;
 
   constructor(run?: ExcelBatchRunner) {
@@ -209,6 +228,62 @@ export class OfficeSheetAdapter {
               rowCount: usedRange.rowCount,
               columnCount: usedRange.columnCount,
             },
+      };
+    });
+  }
+
+  async setVisibility(input: SetSheetVisibilityInput): Promise<SetSheetVisibilityResult> {
+    const name = requiredSheetName(input.name, "name");
+    return this.#run(async (context) => {
+      const workbook = context.workbook;
+      const worksheets = workbook.worksheets;
+      const target = worksheets.getItemOrNullObject(name);
+      const activeSheet = worksheets.getActiveWorksheet();
+      workbook.load("name");
+      worksheets.load("items/name,items/visibility");
+      target.load("id,name,visibility,isNullObject");
+      activeSheet.load("name");
+      await context.sync();
+
+      if (target.isNullObject) throw new ExcelSheetNotFoundError(name);
+      const desired = input.visible ? "Visible" : "Hidden";
+      const previousVisibility = String(target.visibility);
+      if (previousVisibility === desired) {
+        return {
+          workbook: workbook.name,
+          sheet: target.name,
+          sheetId: target.id,
+          activeSheet: activeSheet.name,
+          previousVisibility,
+          visibility: desired,
+          changed: false,
+        };
+      }
+
+      if (!input.visible) {
+        const fallback = worksheets.items.find(
+          (sheet) => sheet.name !== target.name && String(sheet.visibility) === "Visible",
+        );
+        if (fallback === undefined) {
+          throw new ExcelAdapterInputError("Cannot hide the last visible worksheet in a workbook");
+        }
+        if (activeSheet.name === target.name) fallback.activate();
+      }
+
+      target.visibility = desired as Excel.SheetVisibility;
+      await context.sync();
+      const currentActive = worksheets.getActiveWorksheet();
+      currentActive.load("name");
+      await context.sync();
+
+      return {
+        workbook: workbook.name,
+        sheet: target.name,
+        sheetId: target.id,
+        activeSheet: currentActive.name,
+        previousVisibility,
+        visibility: desired,
+        changed: true,
       };
     });
   }

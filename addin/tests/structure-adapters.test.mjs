@@ -17,6 +17,7 @@ function fakeSheets(initialNames, activeName = initialNames[0]) {
         {
           id: `sheet-${index + 1}`,
           name,
+          visibility: "Visible",
           usedRange: name === "Data" ? "Data!A1:C4" : null,
         },
       ]),
@@ -47,6 +48,14 @@ function fakeSheets(initialNames, activeName = initialNames[0]) {
         state.records.set(value, record);
         if (state.activeName === previous) state.activeName = value;
         state.operations.push({ kind: "rename", previous, value });
+      },
+      get visibility() {
+        return record.visibility;
+      },
+      set visibility(value) {
+        const previous = record.visibility;
+        record.visibility = value;
+        state.operations.push({ kind: "visibility", name: record.name, previous, value });
       },
       load(properties) {
         state.operations.push({ kind: "load-sheet", name: record.name, properties });
@@ -90,7 +99,12 @@ function fakeSheets(initialNames, activeName = initialNames[0]) {
       return sheetProxy(state.records.get(name));
     },
     add(name) {
-      const record = { id: `sheet-${state.records.size + 1}`, name, usedRange: null };
+      const record = {
+        id: `sheet-${state.records.size + 1}`,
+        name,
+        visibility: "Visible",
+        usedRange: null,
+      };
       state.records.set(name, record);
       state.operations.push({ kind: "add", name });
       return sheetProxy(record);
@@ -225,6 +239,48 @@ test("sheet adapter refuses last-sheet deletion and otherwise uses native delete
   assert.deepEqual(
     excel.state.operations.filter(({ kind }) => kind === "delete"),
     [{ kind: "delete", name: "Data" }],
+  );
+});
+
+test("sheet adapter hides an active sheet via a visible fallback and unhides idempotently", async () => {
+  const excel = fakeSheets(["Data", "Archive"], "Data");
+  const adapter = new OfficeSheetAdapter(excel.run);
+  assert.deepEqual(await adapter.setVisibility({ name: "Data", visible: false }), {
+    workbook: "Book.xlsx",
+    sheet: "Data",
+    sheetId: "sheet-1",
+    activeSheet: "Archive",
+    previousVisibility: "Visible",
+    visibility: "Hidden",
+    changed: true,
+  });
+  assert.deepEqual(
+    excel.state.operations.filter(({ kind }) => kind === "activate" || kind === "visibility"),
+    [
+      { kind: "activate", name: "Archive" },
+      { kind: "visibility", name: "Data", previous: "Visible", value: "Hidden" },
+    ],
+  );
+
+  assert.equal((await adapter.setVisibility({ name: "Data", visible: false })).changed, false);
+  assert.deepEqual(await adapter.setVisibility({ name: "Data", visible: true }), {
+    workbook: "Book.xlsx",
+    sheet: "Data",
+    sheetId: "sheet-1",
+    activeSheet: "Archive",
+    previousVisibility: "Hidden",
+    visibility: "Visible",
+    changed: true,
+  });
+
+  const lastVisible = fakeSheets(["Only"]);
+  await assert.rejects(
+    () => new OfficeSheetAdapter(lastVisible.run).setVisibility({ name: "Only", visible: false }),
+    (error) => error?.code === "INVALID_ARGUMENTS" && /last visible/.test(error.message),
+  );
+  assert.equal(
+    lastVisible.state.operations.some(({ kind }) => kind === "visibility"),
+    false,
   );
 });
 
