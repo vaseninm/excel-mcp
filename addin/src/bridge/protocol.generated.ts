@@ -27,6 +27,13 @@ export type Token = string;
  */
 export type Version = string;
 /**
+ * Operation kinds with a versioned recovery contract. Runtime capability gates still decide whether a kind may claim restore support.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "recovery_operation_kind".
+ */
+export type RecoveryOperationKind = "set_range" | "delete_sheet" | "delete_rows" | "delete_columns";
+/**
  * Relay-issued workbook session identity. A new registration returns the only copy of the resume credential; a resumed registration reuses the credential the Add-in already holds and never reissues it.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
@@ -540,6 +547,7 @@ export interface RecoverySnapshotRegistration {
   delivery_id: Identifier;
   operation_id: Identifier;
   connection_id: Identifier;
+  operation_kind: RecoveryOperationKind;
   snapshot_id: Identifier;
   snapshot: SetRangeSnapshot;
 }
@@ -553,6 +561,7 @@ export interface RecoverySnapshotRegistrationResult {
   version: Version;
   snapshot_id: Identifier;
   snapshot_digest: string;
+  footprint_digest: string;
   restore_token: Token;
 }
 /**
@@ -569,7 +578,10 @@ export interface RecoveryBaselineRegistration {
   delivery_id: Identifier;
   operation_id: Identifier;
   connection_id: Identifier;
+  operation_kind: RecoveryOperationKind;
   snapshot_id: Identifier;
+  snapshot_digest: string;
+  footprint_digest: string;
   baseline: SetRangeSnapshot;
 }
 /**
@@ -582,6 +594,7 @@ export interface RecoveryBaselineRegistrationResult {
   version: Version;
   snapshot_id: Identifier;
   baseline_digest: string;
+  baseline_attestation: Token;
   state: "ready";
 }
 /**
@@ -609,8 +622,11 @@ export interface RecoveryRestoreAuthorization {
 export interface RecoveryRestoreAuthorizationResult {
   version: Version;
   source_operation_id: Identifier;
+  operation_kind: RecoveryOperationKind;
   snapshot_id: Identifier;
   snapshot_digest: string;
+  footprint_digest: string;
+  baseline_digest: string;
 }
 /**
  * The same authorized Add-in delivery reports that local restore and verification completed successfully.

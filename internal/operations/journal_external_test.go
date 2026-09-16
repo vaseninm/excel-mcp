@@ -535,11 +535,22 @@ func reserveAndDispatch(t *testing.T, journal *operations.Journal, identity oper
 
 func registerReadyRecovery(t *testing.T, journal *operations.Journal, identity operations.Identity, recovery operations.Recovery) {
 	t.Helper()
-	if err := journal.RegisterSnapshot(identity.OperationID, identity.Correlation, recovery.SnapshotID, recovery.RestoreToken); err != nil {
+	snapshotDigest := sha256.Sum256([]byte("snapshot:" + string(identity.OperationID)))
+	footprintDigest := sha256.Sum256([]byte("footprint:" + string(identity.OperationID)))
+	snapshot := relay.RecoverySnapshotBinding{
+		OperationKind: "set_range", SnapshotID: recovery.SnapshotID,
+		SnapshotDigest: hex.EncodeToString(snapshotDigest[:]), FootprintDigest: hex.EncodeToString(footprintDigest[:]),
+		RestoreToken: recovery.RestoreToken,
+	}
+	if err := journal.RegisterSnapshot(identity.OperationID, identity.Correlation, snapshot); err != nil {
 		t.Fatalf("register snapshot = %v", err)
 	}
 	baselineDigest := sha256.Sum256([]byte("baseline:" + string(identity.OperationID)))
-	if err := journal.RegisterBaseline(identity.OperationID, identity.Correlation, recovery.SnapshotID, hex.EncodeToString(baselineDigest[:])); err != nil {
+	if err := journal.RegisterBaseline(identity.OperationID, identity.Correlation, relay.RecoveryBaselineBinding{
+		OperationKind: snapshot.OperationKind, SnapshotID: snapshot.SnapshotID,
+		SnapshotDigest: snapshot.SnapshotDigest, FootprintDigest: snapshot.FootprintDigest,
+		BaselineDigest: hex.EncodeToString(baselineDigest[:]), BaselineAttestation: "baseline-v1.payload.signature",
+	}); err != nil {
 		t.Fatalf("register baseline = %v", err)
 	}
 }

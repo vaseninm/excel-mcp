@@ -571,9 +571,9 @@ func (r *Registry) Acknowledge(correlation relay.Correlation) error {
 }
 
 // RegisterRecoverySnapshot verifies that the caller is the current Add-in
-// connection executing this exact set_range delivery, then durably records the
-// host-issued token before allowing the HTTP handler to acknowledge it.
-func (r *Registry) RegisterRecoverySnapshot(correlation relay.Correlation, connectionID ConnectionID, snapshotID, restoreToken string) error {
+// connection executing the exact declared recovery operation, then durably
+// records the host-issued token before the HTTP handler acknowledges it.
+func (r *Registry) RegisterRecoverySnapshot(correlation relay.Correlation, connectionID ConnectionID, binding relay.RecoverySnapshotBinding) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -595,34 +595,34 @@ func (r *Registry) RegisterRecoverySnapshot(correlation relay.Correlation, conne
 		return fmt.Errorf("%w: %s", ErrSessionDisconnected, correlation.SessionID)
 	}
 	if snapshot.Correlation.OperationID == "" || request.recovery != operations.UnavailableRecovery(operations.RecoveryReasonSnapshotNotRegistered) {
-		pending := operations.Recovery{State: "pending", SnapshotID: snapshotID, RestoreToken: restoreToken, Reason: operations.RecoveryReasonBaselinePending}
+		pending := operations.Recovery{State: "pending", SnapshotID: binding.SnapshotID, RestoreToken: binding.RestoreToken, Reason: operations.RecoveryReasonBaselinePending}
 		if request.recovery == pending {
 			return nil
 		}
 		return fmt.Errorf("%w: recovery snapshot already registered", relay.ErrCorrelationMismatch)
 	}
-	if request.tool != "set_range" {
+	if request.tool != binding.OperationKind || !supportedRecoveryOperation(request.tool) {
 		return fmt.Errorf("%w: recovery snapshot is unsupported for this tool", relay.ErrCorrelationMismatch)
 	}
 	if r.operationStore == nil {
 		return ErrJournalUnavailable
 	}
-	if err := r.operationStore.RegisterSnapshot(correlation.OperationID, correlation, snapshotID, restoreToken); err != nil {
+	if err := r.operationStore.RegisterSnapshot(correlation.OperationID, correlation, binding); err != nil {
 		return fmt.Errorf("%w: %w", ErrJournalUnavailable, err)
 	}
 	request.recovery = operations.Recovery{
 		State:        "pending",
-		SnapshotID:   snapshotID,
-		RestoreToken: restoreToken,
+		SnapshotID:   binding.SnapshotID,
+		RestoreToken: binding.RestoreToken,
 		Reason:       operations.RecoveryReasonBaselinePending,
 	}
 	return nil
 }
 
 // RegisterRecoveryBaseline verifies that the same live Add-in connection is
-// still executing the set_range delivery whose snapshot is pending. The
+// still executing the recovery operation whose snapshot is pending. The
 // durable transition happens before the in-memory request is published ready.
-func (r *Registry) RegisterRecoveryBaseline(correlation relay.Correlation, connectionID ConnectionID, snapshotID, baselineDigest string) error {
+func (r *Registry) RegisterRecoveryBaseline(correlation relay.Correlation, connectionID ConnectionID, binding relay.RecoveryBaselineBinding) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -643,26 +643,26 @@ func (r *Registry) RegisterRecoveryBaseline(correlation relay.Correlation, conne
 	if !s.connected || s.workbook.ConnectionID != connectionID {
 		return fmt.Errorf("%w: %s", ErrSessionDisconnected, correlation.SessionID)
 	}
-	if request.tool != "set_range" || snapshot.Correlation.OperationID == "" {
+	if request.tool != binding.OperationKind || !supportedRecoveryOperation(request.tool) || snapshot.Correlation.OperationID == "" {
 		return fmt.Errorf("%w: recovery baseline is unsupported for this tool", relay.ErrCorrelationMismatch)
 	}
-	ready := operations.Recovery{State: "ready", SnapshotID: snapshotID, RestoreToken: request.recovery.RestoreToken}
+	ready := operations.Recovery{State: "ready", SnapshotID: binding.SnapshotID, RestoreToken: request.recovery.RestoreToken}
 	if request.recovery == ready {
 		if r.operationStore == nil {
 			return ErrJournalUnavailable
 		}
-		if err := r.operationStore.RegisterBaseline(correlation.OperationID, correlation, snapshotID, baselineDigest); err != nil {
+		if err := r.operationStore.RegisterBaseline(correlation.OperationID, correlation, binding); err != nil {
 			return fmt.Errorf("%w: %w", ErrJournalUnavailable, err)
 		}
 		return nil
 	}
-	if request.recovery.State != "pending" || request.recovery.SnapshotID != snapshotID || request.recovery.RestoreToken == "" {
+	if request.recovery.State != "pending" || request.recovery.SnapshotID != binding.SnapshotID || request.recovery.RestoreToken == "" {
 		return fmt.Errorf("%w: recovery snapshot is not pending", relay.ErrCorrelationMismatch)
 	}
 	if r.operationStore == nil {
 		return ErrJournalUnavailable
 	}
-	if err := r.operationStore.RegisterBaseline(correlation.OperationID, correlation, snapshotID, baselineDigest); err != nil {
+	if err := r.operationStore.RegisterBaseline(correlation.OperationID, correlation, binding); err != nil {
 		return fmt.Errorf("%w: %w", ErrJournalUnavailable, err)
 	}
 	request.recovery = ready
@@ -671,14 +671,33 @@ func (r *Registry) RegisterRecoveryBaseline(correlation relay.Correlation, conne
 
 // AuthorizeRecoveryRestore binds a host-verified token to the exact live
 // restore_operation delivery and proves that its source is durably ready.
-func (r *Registry) AuthorizeRecoveryRestore(correlation relay.Correlation, connectionID ConnectionID, claims relay.RestoreTokenClaims, restoreToken string) error {
+func (r *Registry) RecoveryBaselineAttestation(correlation relay.Correlation, connectionID ConnectionID, claims relay.RestoreTokenClaims, restoreToken string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := r.currentRestoreRequestLocked(correlation, connectionID, restoreToken); err != nil && !errors.Is(err, ErrRequestNotFound) {
+		return "", err
+	}
+	if claims.SessionID != string(correlation.SessionID) || !supportedRecoveryOperation(claims.OperationKind) || claims.SourceOperationID == "" || claims.SnapshotID == "" || !validDigest(claims.SnapshotDigest) {
+		return "", fmt.Errorf("%w: restore token claims", relay.ErrCorrelationMismatch)
+	}
+	if r.operationStore == nil {
+		return "", ErrJournalUnavailable
+	}
+	attestation, err := r.operationStore.RecoveryBaselineAttestation(relay.OperationID(claims.SourceOperationID), correlation.SessionID, claims.SnapshotID, restoreToken)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrJournalUnavailable, err)
+	}
+	return attestation, nil
+}
+
+func (r *Registry) AuthorizeRecoveryRestore(correlation relay.Correlation, connectionID ConnectionID, claims relay.RestoreTokenClaims, attestation relay.BaselineAttestationClaims, restoreToken string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	request, err := r.currentRestoreRequestLocked(correlation, connectionID, restoreToken)
 	if err != nil && !errors.Is(err, ErrRequestNotFound) {
 		return err
 	}
-	if claims.SessionID != string(correlation.SessionID) || claims.OperationKind != "set_range" || claims.SourceOperationID == "" || claims.SnapshotID == "" || !validDigest(claims.SnapshotDigest) {
+	if claims.SessionID != string(correlation.SessionID) || !supportedRecoveryOperation(claims.OperationKind) || claims.SourceOperationID == "" || claims.SnapshotID == "" || !validDigest(claims.SnapshotDigest) || !sameRecoveryClaims(claims, attestation) || !validDigest(attestation.FootprintDigest) || !validDigest(attestation.BaselineDigest) {
 		return fmt.Errorf("%w: restore token claims", relay.ErrCorrelationMismatch)
 	}
 	if r.operationStore == nil {
@@ -688,6 +707,7 @@ func (r *Registry) AuthorizeRecoveryRestore(correlation relay.Correlation, conne
 		correlation.OperationID,
 		correlation,
 		relay.OperationID(claims.SourceOperationID),
+		attestation,
 		claims.SnapshotID,
 		restoreToken,
 	); err != nil {
@@ -762,6 +782,23 @@ func validDigest(value string) bool {
 	}
 	decoded, err := hex.DecodeString(value)
 	return err == nil && len(decoded) == sha256.Size
+}
+
+func supportedRecoveryOperation(kind string) bool {
+	switch kind {
+	case "set_range", "delete_sheet", "delete_rows", "delete_columns":
+		return true
+	default:
+		return false
+	}
+}
+
+func sameRecoveryClaims(token relay.RestoreTokenClaims, attestation relay.BaselineAttestationClaims) bool {
+	return token.SessionID == attestation.SessionID &&
+		token.SourceOperationID == attestation.SourceOperationID &&
+		token.OperationKind == attestation.OperationKind &&
+		token.SnapshotID == attestation.SnapshotID &&
+		token.SnapshotDigest == attestation.SnapshotDigest
 }
 
 // Complete records a terminal result. Identical duplicate completions remain

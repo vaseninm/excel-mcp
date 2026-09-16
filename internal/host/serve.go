@@ -228,14 +228,41 @@ func (adapter restoreTokenVerifier) VerifyRestoreToken(token string) (relay.Rest
 	}, nil
 }
 
-func (adapter restoreTokenIssuer) IssueSetRange(binding relay.SnapshotTokenBinding) (string, error) {
-	token, _, err := adapter.issuer.IssueSetRange(recovery.SnapshotBinding{
+func (adapter restoreTokenVerifier) VerifyBaselineAttestation(attestation string) (relay.BaselineAttestationClaims, error) {
+	claims, err := adapter.issuer.VerifyBaselineAttestation(recovery.BaselineAttestation(attestation))
+	if err != nil {
+		if errors.Is(err, auth.ErrSigningKeyUnavailable) {
+			return relay.BaselineAttestationClaims{}, fmt.Errorf("%w: %v", relay.ErrRestoreKeyUnavailable, err)
+		}
+		return relay.BaselineAttestationClaims{}, fmt.Errorf("%w: %v", relay.ErrRestoreTokenInvalid, err)
+	}
+	return relay.BaselineAttestationClaims{
+		SessionID: claims.SessionID, SourceOperationID: claims.SourceOperationID,
+		OperationKind: claims.OperationKind, SnapshotID: claims.SnapshotID,
+		SnapshotDigest: claims.SnapshotDigest, FootprintDigest: claims.FootprintDigest,
+		BaselineDigest: claims.BaselineDigest,
+	}, nil
+}
+
+func (adapter restoreTokenIssuer) IssueSnapshot(binding relay.SnapshotTokenBinding) (string, error) {
+	token, _, err := adapter.issuer.IssueSnapshot(recovery.SnapshotBinding{
 		SessionID:         binding.SessionID,
 		SourceOperationID: binding.SourceOperationID,
+		OperationKind:     binding.OperationKind,
 		SnapshotID:        binding.SnapshotID,
 		SnapshotDigest:    binding.SnapshotDigest,
 	})
 	return string(token), err
+}
+
+func (adapter restoreTokenIssuer) IssueBaselineAttestation(binding relay.BaselineAttestationBinding) (string, error) {
+	attestation, _, err := adapter.issuer.IssueBaselineAttestation(recovery.BaselineAttestationBinding{
+		SessionID: binding.SessionID, SourceOperationID: binding.SourceOperationID,
+		OperationKind: binding.OperationKind, SnapshotID: binding.SnapshotID,
+		SnapshotDigest: binding.SnapshotDigest, FootprintDigest: binding.FootprintDigest,
+		BaselineDigest: binding.BaselineDigest,
+	})
+	return string(attestation), err
 }
 
 func (runtime *ServeRuntime) Start() error {

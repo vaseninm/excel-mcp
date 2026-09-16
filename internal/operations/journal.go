@@ -70,6 +70,11 @@ type Recovery struct {
 	Reason       string `json:"reason,omitempty"`
 }
 
+type RecoveryReadiness struct {
+	Snapshot bool `json:"snapshot"`
+	Baseline bool `json:"baseline"`
+}
+
 func UnavailableRecovery(reason string) Recovery {
 	return Recovery{State: "unavailable", Reason: reason}
 }
@@ -102,7 +107,11 @@ type Record struct {
 	ResultSize               int64                 `json:"result_size,omitempty"`
 	ResultExpired            bool                  `json:"result_expired,omitempty"`
 	Recovery                 Recovery              `json:"recovery"`
+	RecoveryReadiness        RecoveryReadiness     `json:"recovery_readiness"`
+	SnapshotDigest           string                `json:"snapshot_digest,omitempty"`
+	FootprintDigest          string                `json:"footprint_digest,omitempty"`
 	BaselineDigest           string                `json:"baseline_digest,omitempty"`
+	BaselineAttestation      string                `json:"baseline_attestation,omitempty"`
 	RestoreSourceOperationID relay.OperationID     `json:"restore_source_operation_id,omitempty"`
 	RestoreTokenDigest       string                `json:"restore_token_digest,omitempty"`
 }
@@ -151,9 +160,10 @@ type Store interface {
 	Lookup(Identity) (Status, bool, error)
 	Reserve(Identity) (Status, bool, error)
 	MarkPossiblyDispatched(relay.OperationID, relay.Correlation) error
-	RegisterSnapshot(relay.OperationID, relay.Correlation, string, string) error
-	RegisterBaseline(relay.OperationID, relay.Correlation, string, string) error
-	AuthorizeRestore(relay.OperationID, relay.Correlation, relay.OperationID, string, string) error
+	RegisterSnapshot(relay.OperationID, relay.Correlation, relay.RecoverySnapshotBinding) error
+	RegisterBaseline(relay.OperationID, relay.Correlation, relay.RecoveryBaselineBinding) error
+	RecoveryBaselineAttestation(relay.OperationID, relay.SessionID, string, string) (string, error)
+	AuthorizeRestore(relay.OperationID, relay.Correlation, relay.OperationID, relay.BaselineAttestationClaims, string, string) error
 	MarkRestored(relay.OperationID, string, string, relay.OperationID, relay.Correlation) error
 	MarkUnknown(relay.OperationID) error
 	Complete(relay.OperationID, relay.Correlation, relay.Completion, json.RawMessage, Recovery) (relay.CompletionDisposition, error)
@@ -164,7 +174,7 @@ type Store interface {
 // restore_operation identity. Storing only the token digest makes a lost HTTP
 // ACK safely retryable, including after relay restart, without persisting the
 // bearer token itself.
-func (j *Journal) AuthorizeRestore(restoreOperationID relay.OperationID, restoreCorrelation relay.Correlation, sourceOperationID relay.OperationID, snapshotID, restoreToken string) error {
+func (j *Journal) AuthorizeRestore(restoreOperationID relay.OperationID, restoreCorrelation relay.Correlation, sourceOperationID relay.OperationID, attestation relay.BaselineAttestationClaims, snapshotID, restoreToken string) error {
 	if restoreOperationID == "" || sourceOperationID == "" || restoreOperationID == sourceOperationID || snapshotID == "" || restoreToken == "" {
 		return fmt.Errorf("%w: invalid restore authorization", ErrInvalidIdentity)
 	}
@@ -179,7 +189,7 @@ func (j *Journal) AuthorizeRestore(restoreOperationID relay.OperationID, restore
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrOperationNotFound, restoreOperationID)
 	}
-	if !sourceReadyForRestore(source) || source.SessionID != restoreCorrelation.SessionID || source.Tool != "set_range" || source.Recovery.State != "ready" || source.Recovery.SnapshotID != snapshotID || source.Recovery.RestoreToken != restoreToken || !validSHA256Digest(source.BaselineDigest) {
+	if !sourceReadyForRestore(source) || source.SessionID != restoreCorrelation.SessionID || source.Tool != attestation.OperationKind || source.Recovery.State != "ready" || source.Recovery.SnapshotID != snapshotID || source.Recovery.RestoreToken != restoreToken || !recoveryBindingMatches(source, attestation) {
 		return fmt.Errorf("%w: source recovery is not ready", ErrOperationConflict)
 	}
 	if !sameCorrelation(restore.Correlation, restoreCorrelation) || restore.SessionID != source.SessionID || restore.Tool != "restore_operation" || restore.Dispatch != DispatchPossiblyDispatched || (restore.Execution != relay.ExecutionRunning && restore.Execution != relay.ExecutionUnknown) || !restoreFingerprintMatches(restore, restoreToken) {
@@ -200,14 +210,17 @@ func (j *Journal) AuthorizeRestore(restoreOperationID relay.OperationID, restore
 // RegisterSnapshot durably binds the host-issued restore token and opaque
 // workbook snapshot reference before the Add-in may begin its target mutation.
 // The snapshot payload itself is never persisted in this journal.
-func (j *Journal) RegisterSnapshot(operationID relay.OperationID, correlation relay.Correlation, snapshotID, restoreToken string) error {
+func (j *Journal) RegisterSnapshot(operationID relay.OperationID, correlation relay.Correlation, binding relay.RecoverySnapshotBinding) error {
 	recovery := Recovery{
 		State:        "pending",
-		SnapshotID:   snapshotID,
-		RestoreToken: restoreToken,
+		SnapshotID:   binding.SnapshotID,
+		RestoreToken: binding.RestoreToken,
 		Reason:       RecoveryReasonBaselinePending,
 	}
-	if err := validateRecovery(recovery); err != nil {
+	if err := validateRecovery(recovery); err != nil || !supportedRecoveryTool(binding.OperationKind) || !validSHA256Digest(binding.SnapshotDigest) || !validSHA256Digest(binding.FootprintDigest) {
+		if err == nil {
+			err = fmt.Errorf("%w: invalid snapshot recovery binding", ErrInvalidIdentity)
+		}
 		return err
 	}
 	j.mu.Lock()
@@ -222,13 +235,22 @@ func (j *Journal) RegisterSnapshot(operationID relay.OperationID, correlation re
 	if record.Dispatch != DispatchPossiblyDispatched || (record.Execution != relay.ExecutionRunning && record.Execution != relay.ExecutionUnknown) {
 		return fmt.Errorf("%w: operation %s is %s/%s", ErrOperationConflict, operationID, record.Dispatch, record.Execution)
 	}
+	if record.Tool != binding.OperationKind {
+		return fmt.Errorf("%w: recovery operation kind does not match %s", ErrOperationConflict, operationID)
+	}
 	if record.Recovery == recovery {
-		return nil
+		if record.RecoveryReadiness == (RecoveryReadiness{Snapshot: true}) && record.SnapshotDigest == binding.SnapshotDigest && record.FootprintDigest == binding.FootprintDigest {
+			return nil
+		}
+		return fmt.Errorf("%w: snapshot binding differs for %s", ErrOperationConflict, operationID)
 	}
 	if record.Recovery != UnavailableRecovery(RecoveryReasonSnapshotNotRegistered) {
 		return fmt.Errorf("%w: snapshot already registered for %s", ErrOperationConflict, operationID)
 	}
 	record.Recovery = recovery
+	record.RecoveryReadiness = RecoveryReadiness{Snapshot: true}
+	record.SnapshotDigest = binding.SnapshotDigest
+	record.FootprintDigest = binding.FootprintDigest
 	record.UpdatedAt = j.now().UTC()
 	return j.replaceRecord(record)
 }
@@ -237,9 +259,9 @@ func (j *Journal) RegisterSnapshot(operationID relay.OperationID, correlation re
 // verified the actual post-mutation footprint while it still held the mutation
 // queue. The baseline payload remains workbook-owned; only its host-computed
 // digest is retained in the ledger.
-func (j *Journal) RegisterBaseline(operationID relay.OperationID, correlation relay.Correlation, snapshotID, baselineDigest string) error {
-	if snapshotID == "" || !validSHA256Digest(baselineDigest) {
-		return fmt.Errorf("%w: snapshot id and baseline digest are required", ErrInvalidIdentity)
+func (j *Journal) RegisterBaseline(operationID relay.OperationID, correlation relay.Correlation, binding relay.RecoveryBaselineBinding) error {
+	if binding.SnapshotID == "" || !supportedRecoveryTool(binding.OperationKind) || !validSHA256Digest(binding.SnapshotDigest) || !validSHA256Digest(binding.FootprintDigest) || !validSHA256Digest(binding.BaselineDigest) || binding.BaselineAttestation == "" {
+		return fmt.Errorf("%w: complete baseline binding is required", ErrInvalidIdentity)
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -250,20 +272,38 @@ func (j *Journal) RegisterBaseline(operationID relay.OperationID, correlation re
 	if !sameCorrelation(record.Correlation, correlation) {
 		return fmt.Errorf("%w: correlation for %s", ErrOperationConflict, operationID)
 	}
-	ready := Recovery{State: "ready", SnapshotID: snapshotID, RestoreToken: record.Recovery.RestoreToken}
-	if record.Recovery == ready && record.BaselineDigest == baselineDigest {
+	ready := Recovery{State: "ready", SnapshotID: binding.SnapshotID, RestoreToken: record.Recovery.RestoreToken}
+	if record.Recovery == ready && record.RecoveryReadiness == (RecoveryReadiness{Snapshot: true, Baseline: true}) && record.BaselineDigest == binding.BaselineDigest && record.BaselineAttestation == binding.BaselineAttestation {
 		return nil
 	}
 	if record.Dispatch != DispatchPossiblyDispatched || (record.Execution != relay.ExecutionRunning && record.Execution != relay.ExecutionUnknown) {
 		return fmt.Errorf("%w: operation %s is %s/%s", ErrOperationConflict, operationID, record.Dispatch, record.Execution)
 	}
-	if record.Recovery.State != "pending" || record.Recovery.SnapshotID != snapshotID || record.Recovery.RestoreToken == "" {
+	if record.Tool != binding.OperationKind || record.Recovery.State != "pending" || record.Recovery.SnapshotID != binding.SnapshotID || record.Recovery.RestoreToken == "" || !record.RecoveryReadiness.Snapshot || record.RecoveryReadiness.Baseline || record.SnapshotDigest != binding.SnapshotDigest || record.FootprintDigest != binding.FootprintDigest {
 		return fmt.Errorf("%w: snapshot is not pending for %s", ErrOperationConflict, operationID)
 	}
 	record.Recovery = ready
-	record.BaselineDigest = baselineDigest
+	record.RecoveryReadiness.Baseline = true
+	record.BaselineDigest = binding.BaselineDigest
+	record.BaselineAttestation = binding.BaselineAttestation
 	record.UpdatedAt = j.now().UTC()
 	return j.replaceRecord(record)
+}
+
+func (j *Journal) RecoveryBaselineAttestation(sourceOperationID relay.OperationID, sessionID relay.SessionID, snapshotID, restoreToken string) (string, error) {
+	if sourceOperationID == "" || sessionID == "" || snapshotID == "" || restoreToken == "" {
+		return "", fmt.Errorf("%w: recovery attestation identity", ErrInvalidIdentity)
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	record, ok := j.ledger.Operations[string(sourceOperationID)]
+	if !ok {
+		return "", fmt.Errorf("%w: %s", ErrOperationNotFound, sourceOperationID)
+	}
+	if record.SessionID != sessionID || record.Recovery.State != "ready" || record.Recovery.SnapshotID != snapshotID || record.Recovery.RestoreToken != restoreToken || !record.RecoveryReadiness.Snapshot || !record.RecoveryReadiness.Baseline || record.BaselineAttestation == "" {
+		return "", fmt.Errorf("%w: source recovery is not ready", ErrOperationConflict)
+	}
+	return record.BaselineAttestation, nil
 }
 
 // MarkRestored atomically consumes the source operation's durable ready state
@@ -289,7 +329,7 @@ func (j *Journal) MarkRestored(sourceOperationID relay.OperationID, snapshotID, 
 	if source.Recovery == restored && restore.Recovery == restored && sameCorrelation(restore.Correlation, restoreCorrelation) && restore.RestoreSourceOperationID == sourceOperationID && restore.RestoreTokenDigest == tokenDigest {
 		return nil
 	}
-	if !sourceReadyForRestore(source) || source.Recovery.State != "ready" || source.Recovery.SnapshotID != snapshotID || source.Recovery.RestoreToken != restoreToken || !validSHA256Digest(source.BaselineDigest) {
+	if !sourceReadyForRestore(source) || source.Recovery.State != "ready" || source.Recovery.SnapshotID != snapshotID || source.Recovery.RestoreToken != restoreToken || !source.RecoveryReadiness.Snapshot || !source.RecoveryReadiness.Baseline || !validSHA256Digest(source.BaselineDigest) || source.BaselineAttestation == "" {
 		return fmt.Errorf("%w: recovery is not ready for %s", ErrOperationConflict, sourceOperationID)
 	}
 	if !sameCorrelation(restore.Correlation, restoreCorrelation) || restore.SessionID != source.SessionID || restore.Tool != "restore_operation" || restore.Dispatch != DispatchPossiblyDispatched || (restore.Execution != relay.ExecutionRunning && restore.Execution != relay.ExecutionUnknown) || restore.RestoreSourceOperationID != sourceOperationID || restore.RestoreTokenDigest != tokenDigest {
@@ -297,7 +337,11 @@ func (j *Journal) MarkRestored(sourceOperationID relay.OperationID, snapshotID, 
 	}
 	now := j.now().UTC()
 	source.Recovery = restored
+	source.RecoveryReadiness = RecoveryReadiness{}
+	source.SnapshotDigest = ""
+	source.FootprintDigest = ""
 	source.BaselineDigest = ""
+	source.BaselineAttestation = ""
 	source.UpdatedAt = now
 	restore.Recovery = restored
 	restore.UpdatedAt = now
@@ -567,13 +611,13 @@ func (j *Journal) Complete(operationID relay.OperationID, correlation relay.Corr
 	if recovery.State == "restored" && (record.Tool != "restore_operation" || record.Recovery != recovery) {
 		return "", fmt.Errorf("%w: restored state requires verified restore completion", ErrCompletionConflict)
 	}
-	if recovery.State == "ready" && (record.Recovery != recovery || !validSHA256Digest(record.BaselineDigest)) {
+	if recovery.State == "ready" && (record.Recovery != recovery || !record.RecoveryReadiness.Snapshot || !record.RecoveryReadiness.Baseline || !validSHA256Digest(record.BaselineDigest) || record.BaselineAttestation == "") {
 		return "", fmt.Errorf("%w: ready recovery was not durably registered", ErrCompletionConflict)
 	}
 	if recovery.State == "blocked" && (record.Recovery.State != "pending" ||
 		record.Recovery.SnapshotID != recovery.SnapshotID ||
 		record.Recovery.RestoreToken != recovery.RestoreToken ||
-		record.BaselineDigest != "") {
+		record.BaselineDigest != "" || record.BaselineAttestation != "" || record.RecoveryReadiness.Baseline) {
 		return "", fmt.Errorf("%w: blocked recovery does not match the durable pending registration", ErrCompletionConflict)
 	}
 	if record.Recovery.State == "ready" && recovery.State != "" && recovery != record.Recovery {
@@ -842,13 +886,41 @@ func (j *Journal) load() error {
 	if ledger.Version != formatVersion || ledger.Operations == nil {
 		return fmt.Errorf("%w: unsupported version or missing operations", ErrJournalCorrupt)
 	}
+	changed := false
 	for key, record := range ledger.Operations {
+		if migrated, ok := migrateLegacyRecovery(record, j.now().UTC()); ok {
+			record = migrated
+			ledger.Operations[key] = record
+			changed = true
+		}
 		if key != string(record.OperationID) || validateRecord(record) != nil {
 			return fmt.Errorf("%w: invalid record %q", ErrJournalCorrupt, key)
 		}
 	}
 	j.ledger = ledger
+	if changed {
+		if err := j.commitLedger(ledger); err != nil {
+			return fmt.Errorf("persist recovery contract migration: %w", err)
+		}
+	}
 	return nil
+}
+
+func migrateLegacyRecovery(record Record, now time.Time) (Record, bool) {
+	if record.RecoveryReadiness != (RecoveryReadiness{}) || record.SnapshotDigest != "" || record.FootprintDigest != "" || record.BaselineAttestation != "" {
+		return record, false
+	}
+	if record.Recovery.State != "pending" && record.Recovery.State != "ready" && record.Recovery.State != "blocked" {
+		return record, false
+	}
+	if record.Recovery.SnapshotID == "" || record.Recovery.RestoreToken == "" || (record.BaselineDigest != "" && !validSHA256Digest(record.BaselineDigest)) {
+		return record, false
+	}
+	record.Recovery.State = "blocked"
+	record.Recovery.Reason = RecoveryReasonBaselineUnverified
+	record.BaselineDigest = ""
+	record.UpdatedAt = now
+	return record, true
 }
 
 func (j *Journal) recoverInflight() error {
@@ -1033,14 +1105,30 @@ func validateRecord(record Record) error {
 	if err := validateRecovery(record.Recovery); err != nil {
 		return ErrJournalCorrupt
 	}
-	if record.BaselineDigest != "" && !validSHA256Digest(record.BaselineDigest) {
-		return ErrJournalCorrupt
-	}
-	if record.Recovery.State == "ready" {
-		if record.BaselineDigest == "" {
+	for _, digest := range []string{record.SnapshotDigest, record.FootprintDigest, record.BaselineDigest} {
+		if digest != "" && !validSHA256Digest(digest) {
 			return ErrJournalCorrupt
 		}
-	} else if record.BaselineDigest != "" {
+	}
+	switch record.Recovery.State {
+	case "unavailable", "restored":
+		if record.RecoveryReadiness != (RecoveryReadiness{}) || record.SnapshotDigest != "" || record.FootprintDigest != "" || record.BaselineDigest != "" || record.BaselineAttestation != "" {
+			return ErrJournalCorrupt
+		}
+	case "blocked":
+		if record.Recovery.Reason == RecoveryReasonBaselineUnverified && record.RecoveryReadiness == (RecoveryReadiness{}) && record.SnapshotDigest == "" && record.FootprintDigest == "" && record.BaselineDigest == "" && record.BaselineAttestation == "" {
+			break
+		}
+		fallthrough
+	case "pending":
+		if record.RecoveryReadiness != (RecoveryReadiness{Snapshot: true}) || !validSHA256Digest(record.SnapshotDigest) || !validSHA256Digest(record.FootprintDigest) || record.BaselineDigest != "" || record.BaselineAttestation != "" {
+			return ErrJournalCorrupt
+		}
+	case "ready":
+		if record.RecoveryReadiness != (RecoveryReadiness{Snapshot: true, Baseline: true}) || !validSHA256Digest(record.SnapshotDigest) || !validSHA256Digest(record.FootprintDigest) || !validSHA256Digest(record.BaselineDigest) || record.BaselineAttestation == "" {
+			return ErrJournalCorrupt
+		}
+	default:
 		return ErrJournalCorrupt
 	}
 	if (record.RestoreSourceOperationID == "") != (record.RestoreTokenDigest == "") {
@@ -1084,6 +1172,27 @@ func validSHA256Digest(value string) bool {
 	}
 	_, err := hex.DecodeString(value)
 	return err == nil
+}
+
+func supportedRecoveryTool(tool string) bool {
+	switch tool {
+	case "set_range", "delete_sheet", "delete_rows", "delete_columns":
+		return true
+	default:
+		return false
+	}
+}
+
+func recoveryBindingMatches(record Record, attestation relay.BaselineAttestationClaims) bool {
+	return record.RecoveryReadiness.Snapshot && record.RecoveryReadiness.Baseline &&
+		record.SessionID == relay.SessionID(attestation.SessionID) &&
+		string(record.OperationID) == attestation.SourceOperationID &&
+		record.Tool == attestation.OperationKind &&
+		record.Recovery.SnapshotID == attestation.SnapshotID &&
+		record.SnapshotDigest == attestation.SnapshotDigest &&
+		record.FootprintDigest == attestation.FootprintDigest &&
+		record.BaselineDigest == attestation.BaselineDigest &&
+		record.BaselineAttestation != ""
 }
 
 func restoreFingerprintMatches(record Record, restoreToken string) bool {

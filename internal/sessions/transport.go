@@ -77,31 +77,37 @@ func (backend TransportBackend) AcknowledgeDelivery(correlation relay.Correlatio
 	return mapTransportError(backend.Registry.Acknowledge(correlation))
 }
 
-func (backend TransportBackend) RegisterRecoverySnapshot(correlation relay.Correlation, connectionID, snapshotID, restoreToken string) error {
+func (backend TransportBackend) RegisterRecoverySnapshot(correlation relay.Correlation, connectionID string, binding relay.RecoverySnapshotBinding) error {
 	if backend.Registry == nil {
 		return relay.ErrTransportUnavailable
 	}
 	return mapTransportError(backend.Registry.RegisterRecoverySnapshot(
 		correlation,
 		ConnectionID(connectionID),
-		snapshotID,
-		restoreToken,
+		binding,
 	))
 }
 
-func (backend TransportBackend) RegisterRecoveryBaseline(correlation relay.Correlation, connectionID, snapshotID, baselineDigest string) error {
+func (backend TransportBackend) RegisterRecoveryBaseline(correlation relay.Correlation, connectionID string, binding relay.RecoveryBaselineBinding) error {
 	if backend.Registry == nil {
 		return relay.ErrTransportUnavailable
 	}
 	return mapTransportError(backend.Registry.RegisterRecoveryBaseline(
 		correlation,
 		ConnectionID(connectionID),
-		snapshotID,
-		baselineDigest,
+		binding,
 	))
 }
 
-func (backend TransportBackend) AuthorizeRecoveryRestore(correlation relay.Correlation, connectionID string, claims relay.RestoreTokenClaims, restoreToken string) error {
+func (backend TransportBackend) RecoveryBaselineAttestation(correlation relay.Correlation, connectionID string, claims relay.RestoreTokenClaims, restoreToken string) (string, error) {
+	if backend.Registry == nil {
+		return "", relay.ErrTransportUnavailable
+	}
+	attestation, err := backend.Registry.RecoveryBaselineAttestation(correlation, ConnectionID(connectionID), claims, restoreToken)
+	return attestation, mapTransportError(err)
+}
+
+func (backend TransportBackend) AuthorizeRecoveryRestore(correlation relay.Correlation, connectionID string, claims relay.RestoreTokenClaims, attestation relay.BaselineAttestationClaims, restoreToken string) error {
 	if backend.Registry == nil {
 		return relay.ErrTransportUnavailable
 	}
@@ -109,6 +115,7 @@ func (backend TransportBackend) AuthorizeRecoveryRestore(correlation relay.Corre
 		correlation,
 		ConnectionID(connectionID),
 		claims,
+		attestation,
 		restoreToken,
 	))
 }

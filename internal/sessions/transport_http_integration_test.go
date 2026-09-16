@@ -180,10 +180,10 @@ func TestPartialFailureResultIsDurablyAcceptedAsTerminalWithReadyRecovery(t *tes
 		t.Fatal(err)
 	}
 	const token = "restore-v1.payload.signature"
-	if err := registry.RegisterRecoverySnapshot(correlation, "connection-a", "snapshot-partial", token); err != nil {
+	if err := registry.RegisterRecoverySnapshot(correlation, "connection-a", testRecoverySnapshot("snapshot-partial", token)); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.RegisterRecoveryBaseline(correlation, "connection-a", "snapshot-partial", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); err != nil {
+	if err := registry.RegisterRecoveryBaseline(correlation, "connection-a", testRecoveryBaseline("snapshot-partial", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")); err != nil {
 		t.Fatal(err)
 	}
 	result := `{"version":"1.0.0","id":"request-partial","session":"session-a","nonce":"nonce-partial","delivery_id":"delivery-partial","operation_id":"operation-partial","ok":false,"error":{"code":"OFFICEJS_ERROR","message":"formatting failed after values sync"},"execution_state":"failed","mutation_outcome":"unknown","recovery":{"state":"ready","snapshot_id":"snapshot-partial","restore_token":"` + token + `"},"retry_safe":false}`

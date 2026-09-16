@@ -6,6 +6,7 @@ const {
   canonicalSnapshotJSON,
   decodeSnapshotChunks,
   digestSnapshot,
+  digestFootprint,
   encodeSnapshotChunks,
   sameSnapshotFootprint,
   SetRangeRecoveryCoordinator,
@@ -208,6 +209,7 @@ test("coordinator registers the exact round-tripped snapshot before exposing it"
   const events = [];
   const stored = snapshot();
   const digest = await digestSnapshot(stored);
+  const footprintDigest = await digestFootprint(stored);
   const coordinator = new SetRangeRecoveryCoordinator({
     store: {
       async captureAndStore(snapshotId, input) {
@@ -226,6 +228,7 @@ test("coordinator registers the exact round-tripped snapshot before exposing it"
           version: "1.0.0",
           snapshot_id: request.snapshotId,
           snapshot_digest: digest,
+          footprint_digest: footprintDigest,
           restore_token: "restore-v1.payload.signature",
         };
       },
@@ -235,6 +238,7 @@ test("coordinator registers the exact round-tripped snapshot before exposing it"
           version: "1.0.0",
           snapshot_id: request.snapshotId,
           baseline_digest: digest,
+          baseline_attestation: "baseline-v1.payload.signature",
           state: "ready",
         };
       },
@@ -270,6 +274,7 @@ test("coordinator registers the exact round-tripped snapshot before exposing it"
     deliveryId: "delivery-1",
     operationId: "op-1",
     connectionId: "addin-1",
+    operationKind: "set_range",
     snapshotId: "snapshot-1",
     snapshot: stored,
   });
@@ -285,7 +290,10 @@ test("coordinator registers the exact round-tripped snapshot before exposing it"
     deliveryId: "delivery-1",
     operationId: "op-1",
     connectionId: "addin-1",
+    operationKind: "set_range",
     snapshotId: "snapshot-1",
+    snapshotDigest: digest,
+    footprintDigest,
     baseline: stored,
   });
 });
@@ -303,6 +311,7 @@ test("coordinator rejects a host digest mismatch before mutation can begin", asy
           version: "1.0.0",
           snapshot_id: request.snapshotId,
           snapshot_digest: "0".repeat(64),
+          footprint_digest: "0".repeat(64),
           restore_token: "restore-v1.payload.signature",
         };
       },
@@ -629,8 +638,11 @@ test("host-verified restorer authorizes, restores, commits and only then cleans 
         return {
           version: "1.0.0",
           source_operation_id: "operation-source",
+          operation_kind: "set_range",
           snapshot_id: "snapshot-1",
           snapshot_digest: "a".repeat(64),
+          footprint_digest: "b".repeat(64),
+          baseline_digest: "c".repeat(64),
         };
       },
       async markRecoveryRestored(request) {

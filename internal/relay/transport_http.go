@@ -95,21 +95,24 @@ type TransportBackend interface {
 }
 
 type RecoveryTransportBackend interface {
-	RegisterRecoverySnapshot(Correlation, string, string, string) error
-	RegisterRecoveryBaseline(Correlation, string, string, string) error
-	AuthorizeRecoveryRestore(Correlation, string, RestoreTokenClaims, string) error
+	RegisterRecoverySnapshot(Correlation, string, RecoverySnapshotBinding) error
+	RegisterRecoveryBaseline(Correlation, string, RecoveryBaselineBinding) error
+	RecoveryBaselineAttestation(Correlation, string, RestoreTokenClaims, string) (string, error)
+	AuthorizeRecoveryRestore(Correlation, string, RestoreTokenClaims, BaselineAttestationClaims, string) error
 	MarkRecoveryRestored(Correlation, string, RestoreTokenClaims, string) error
 }
 
 type SnapshotTokenBinding struct {
 	SessionID         string
 	SourceOperationID string
+	OperationKind     string
 	SnapshotID        string
 	SnapshotDigest    string
 }
 
 type RestoreTokenIssuer interface {
-	IssueSetRange(SnapshotTokenBinding) (string, error)
+	IssueSnapshot(SnapshotTokenBinding) (string, error)
+	IssueBaselineAttestation(BaselineAttestationBinding) (string, error)
 }
 
 type RestoreTokenClaims struct {
@@ -122,7 +125,37 @@ type RestoreTokenClaims struct {
 
 type RestoreTokenVerifier interface {
 	VerifyRestoreToken(string) (RestoreTokenClaims, error)
+	VerifyBaselineAttestation(string) (BaselineAttestationClaims, error)
 }
+
+type RecoverySnapshotBinding struct {
+	OperationKind   string
+	SnapshotID      string
+	SnapshotDigest  string
+	FootprintDigest string
+	RestoreToken    string
+}
+
+type RecoveryBaselineBinding struct {
+	OperationKind       string
+	SnapshotID          string
+	SnapshotDigest      string
+	FootprintDigest     string
+	BaselineDigest      string
+	BaselineAttestation string
+}
+
+type BaselineAttestationBinding struct {
+	SessionID         string
+	SourceOperationID string
+	OperationKind     string
+	SnapshotID        string
+	SnapshotDigest    string
+	FootprintDigest   string
+	BaselineDigest    string
+}
+
+type BaselineAttestationClaims = BaselineAttestationBinding
 
 type TransportHTTPConfig struct {
 	Backend              TransportBackend
@@ -212,9 +245,16 @@ func (handler *TransportHTTPHandler) acceptRecoverySnapshot(response http.Respon
 		return
 	}
 	digest := payloadDigest(canonicalSnapshot)
-	token, err := handler.restoreTokenIssuer.IssueSetRange(SnapshotTokenBinding{
+	canonicalFootprint, err := snapshotFootprint(envelope.Snapshot.Raw)
+	if err != nil {
+		http.Error(response, "invalid recovery snapshot registration", http.StatusBadRequest)
+		return
+	}
+	footprintDigest := payloadDigest(canonicalFootprint)
+	token, err := handler.restoreTokenIssuer.IssueSnapshot(SnapshotTokenBinding{
 		SessionID:         string(envelope.Session),
 		SourceOperationID: string(envelope.OperationID),
+		OperationKind:     envelope.OperationKind,
 		SnapshotID:        envelope.SnapshotID,
 		SnapshotDigest:    digest,
 	})
@@ -222,15 +262,19 @@ func (handler *TransportHTTPHandler) acceptRecoverySnapshot(response http.Respon
 		http.Error(response, "restore signing unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if err := backend.RegisterRecoverySnapshot(envelope.correlation(), envelope.ConnectionID, envelope.SnapshotID, token); err != nil {
+	if err := backend.RegisterRecoverySnapshot(envelope.correlation(), envelope.ConnectionID, RecoverySnapshotBinding{
+		OperationKind: envelope.OperationKind, SnapshotID: envelope.SnapshotID, SnapshotDigest: digest,
+		FootprintDigest: footprintDigest, RestoreToken: token,
+	}); err != nil {
 		writeBackendError(response, err)
 		return
 	}
 	result := map[string]any{
-		"version":         protocol.CurrentVersion,
-		"snapshot_id":     envelope.SnapshotID,
-		"snapshot_digest": digest,
-		"restore_token":   token,
+		"version":          protocol.CurrentVersion,
+		"snapshot_id":      envelope.SnapshotID,
+		"snapshot_digest":  digest,
+		"footprint_digest": footprintDigest,
+		"restore_token":    token,
 	}
 	encoded, err := json.Marshal(result)
 	if err != nil || protocol.ValidateRecoverySnapshotRegistrationResult(encoded) != nil {
@@ -261,7 +305,7 @@ func (handler *TransportHTTPHandler) acceptRecoveryBaseline(response http.Respon
 		return
 	}
 	backend, ok := handler.backend.(RecoveryTransportBackend)
-	if !ok {
+	if !ok || handler.restoreTokenIssuer == nil {
 		http.Error(response, "recovery transport unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -277,16 +321,43 @@ func (handler *TransportHTTPHandler) acceptRecoveryBaseline(response http.Respon
 		http.Error(response, "invalid recovery baseline registration", http.StatusBadRequest)
 		return
 	}
+	canonicalBaselineFootprint, err := snapshotFootprint(envelope.Baseline.Raw)
+	if err != nil {
+		http.Error(response, "invalid recovery baseline registration", http.StatusBadRequest)
+		return
+	}
+	if payloadDigest(canonicalBaselineFootprint) != envelope.FootprintDigest {
+		http.Error(response, "recovery footprint mismatch", http.StatusConflict)
+		return
+	}
 	digest := payloadDigest(canonicalBaseline)
-	if err := backend.RegisterRecoveryBaseline(envelope.correlation(), envelope.ConnectionID, envelope.SnapshotID, digest); err != nil {
+	attestation, err := handler.restoreTokenIssuer.IssueBaselineAttestation(BaselineAttestationBinding{
+		SessionID:         string(envelope.Session),
+		SourceOperationID: string(envelope.OperationID),
+		OperationKind:     envelope.OperationKind,
+		SnapshotID:        envelope.SnapshotID,
+		SnapshotDigest:    envelope.SnapshotDigest,
+		FootprintDigest:   envelope.FootprintDigest,
+		BaselineDigest:    digest,
+	})
+	if err != nil {
+		http.Error(response, "restore signing unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err := backend.RegisterRecoveryBaseline(envelope.correlation(), envelope.ConnectionID, RecoveryBaselineBinding{
+		OperationKind: envelope.OperationKind, SnapshotID: envelope.SnapshotID,
+		SnapshotDigest: envelope.SnapshotDigest, FootprintDigest: envelope.FootprintDigest,
+		BaselineDigest: digest, BaselineAttestation: attestation,
+	}); err != nil {
 		writeBackendError(response, err)
 		return
 	}
 	result := map[string]any{
-		"version":         protocol.CurrentVersion,
-		"snapshot_id":     envelope.SnapshotID,
-		"baseline_digest": digest,
-		"state":           "ready",
+		"version":              protocol.CurrentVersion,
+		"snapshot_id":          envelope.SnapshotID,
+		"baseline_digest":      digest,
+		"baseline_attestation": attestation,
+		"state":                "ready",
 	}
 	encoded, err := json.Marshal(result)
 	if err != nil || protocol.ValidateRecoveryBaselineRegistrationResult(encoded) != nil {
@@ -333,15 +404,32 @@ func (handler *TransportHTTPHandler) acceptRecoveryRestoreAuthorization(response
 		writeRestoreVerificationError(response, err)
 		return
 	}
-	if err := backend.AuthorizeRecoveryRestore(envelope.correlation(), envelope.ConnectionID, claims, envelope.RestoreToken); err != nil {
+	attestation, err := backend.RecoveryBaselineAttestation(envelope.correlation(), envelope.ConnectionID, claims, envelope.RestoreToken)
+	if err != nil {
+		writeBackendError(response, err)
+		return
+	}
+	attestationClaims, err := handler.restoreTokenVerifier.VerifyBaselineAttestation(attestation)
+	if err != nil {
+		writeRestoreVerificationError(response, err)
+		return
+	}
+	if !sameRecoveryBinding(claims, attestationClaims) {
+		http.Error(response, "restore binding mismatch", http.StatusConflict)
+		return
+	}
+	if err := backend.AuthorizeRecoveryRestore(envelope.correlation(), envelope.ConnectionID, claims, attestationClaims, envelope.RestoreToken); err != nil {
 		writeBackendError(response, err)
 		return
 	}
 	result := map[string]any{
 		"version":             protocol.CurrentVersion,
 		"source_operation_id": claims.SourceOperationID,
+		"operation_kind":      claims.OperationKind,
 		"snapshot_id":         claims.SnapshotID,
 		"snapshot_digest":     claims.SnapshotDigest,
+		"footprint_digest":    attestationClaims.FootprintDigest,
+		"baseline_digest":     attestationClaims.BaselineDigest,
 	}
 	encoded, err := json.Marshal(result)
 	if err != nil || protocol.ValidateRecoveryRestoreAuthorizationResult(encoded) != nil {
@@ -707,16 +795,20 @@ type registrationEnvelope struct {
 
 type recoverySnapshotEnvelope struct {
 	correlationEnvelope
-	ConnectionID string           `json:"connection_id"`
-	SnapshotID   string           `json:"snapshot_id"`
-	Snapshot     snapshotEnvelope `json:"snapshot"`
+	ConnectionID  string           `json:"connection_id"`
+	OperationKind string           `json:"operation_kind"`
+	SnapshotID    string           `json:"snapshot_id"`
+	Snapshot      snapshotEnvelope `json:"snapshot"`
 }
 
 type recoveryBaselineEnvelope struct {
 	correlationEnvelope
-	ConnectionID string           `json:"connection_id"`
-	SnapshotID   string           `json:"snapshot_id"`
-	Baseline     snapshotEnvelope `json:"baseline"`
+	ConnectionID    string           `json:"connection_id"`
+	OperationKind   string           `json:"operation_kind"`
+	SnapshotID      string           `json:"snapshot_id"`
+	SnapshotDigest  string           `json:"snapshot_digest"`
+	FootprintDigest string           `json:"footprint_digest"`
+	Baseline        snapshotEnvelope `json:"baseline"`
 }
 
 type recoveryRestoreAuthorizationEnvelope struct {
@@ -769,6 +861,24 @@ func validSnapshotDimensions(snapshot snapshotEnvelope) bool {
 		}
 	}
 	return true
+}
+
+func snapshotFootprint(payload []byte) ([]byte, error) {
+	var snapshot struct {
+		Footprint json.RawMessage `json:"footprint"`
+	}
+	if err := json.Unmarshal(payload, &snapshot); err != nil || len(snapshot.Footprint) == 0 {
+		return nil, errors.New("snapshot footprint is required")
+	}
+	return canonicalJSON(snapshot.Footprint)
+}
+
+func sameRecoveryBinding(token RestoreTokenClaims, attestation BaselineAttestationClaims) bool {
+	return token.SessionID == attestation.SessionID &&
+		token.SourceOperationID == attestation.SourceOperationID &&
+		token.OperationKind == attestation.OperationKind &&
+		token.SnapshotID == attestation.SnapshotID &&
+		token.SnapshotDigest == attestation.SnapshotDigest
 }
 
 type correlationEnvelope struct {

@@ -13,6 +13,7 @@ import { assertValid, validateSchema } from "./protocol";
 import type {
   RecoveryBaselineRegistration,
   RecoveryBaselineRegistrationResult,
+  RecoveryOperationKind,
   RecoveryRestoreAuthorization,
   RecoveryRestoreAuthorizationResult,
   RecoveryRestoredRegistration,
@@ -61,6 +62,7 @@ export interface RecoverySnapshotRequest {
   readonly deliveryId: string;
   readonly operationId: string;
   readonly connectionId: string;
+  readonly operationKind: RecoveryOperationKind;
   readonly snapshotId: string;
   readonly snapshot: SetRangeSnapshot;
 }
@@ -72,7 +74,10 @@ export interface RecoveryBaselineRequest {
   readonly deliveryId: string;
   readonly operationId: string;
   readonly connectionId: string;
+  readonly operationKind: RecoveryOperationKind;
   readonly snapshotId: string;
+  readonly snapshotDigest: string;
+  readonly footprintDigest: string;
   readonly baseline: SetRangeSnapshot;
 }
 
@@ -249,6 +254,7 @@ export class RelayClient {
       delivery_id: request.deliveryId,
       operation_id: request.operationId,
       connection_id: request.connectionId,
+      operation_kind: request.operationKind,
       snapshot_id: request.snapshotId,
       snapshot: request.snapshot,
     };
@@ -290,7 +296,10 @@ export class RelayClient {
       delivery_id: request.deliveryId,
       operation_id: request.operationId,
       connection_id: request.connectionId,
+      operation_kind: request.operationKind,
       snapshot_id: request.snapshotId,
+      snapshot_digest: request.snapshotDigest,
+      footprint_digest: request.footprintDigest,
       baseline: request.baseline,
     };
     assertValid(

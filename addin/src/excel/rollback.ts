@@ -44,9 +44,13 @@ export interface RestoreResult {
 export interface PreparedSetRangeRecovery {
   readonly snapshotId: string;
   readonly snapshotDigest: string;
+  readonly footprintDigest: string;
   readonly restoreToken: string;
   readonly snapshot: SetRangeSnapshot;
-  readonly correlation: Omit<RecoveryBaselineRequest, "snapshotId" | "baseline">;
+  readonly correlation: Omit<
+    RecoveryBaselineRequest,
+    "snapshotId" | "snapshotDigest" | "footprintDigest" | "baseline"
+  >;
 }
 
 export interface SetRangeRecovery {
@@ -100,6 +104,7 @@ export class SetRangeRecoveryCoordinator implements SetRangeRecovery {
       deliveryId: context.deliveryId,
       operationId: context.operationId,
       connectionId: context.connectionId,
+      operationKind: "set_range",
       snapshotId,
       snapshot,
     };
@@ -108,9 +113,14 @@ export class SetRangeRecoveryCoordinator implements SetRangeRecovery {
     if (registration.snapshot_digest !== localDigest) {
       throw new Error("The relay registered a different snapshot digest");
     }
+    const localFootprintDigest = await digestFootprint(snapshot);
+    if (registration.footprint_digest !== localFootprintDigest) {
+      throw new Error("The relay registered a different footprint digest");
+    }
     return {
       snapshotId,
       snapshotDigest: registration.snapshot_digest,
+      footprintDigest: registration.footprint_digest,
       restoreToken: registration.restore_token,
       snapshot,
       correlation: {
@@ -120,6 +130,7 @@ export class SetRangeRecoveryCoordinator implements SetRangeRecovery {
         deliveryId: context.deliveryId,
         operationId: context.operationId,
         connectionId: context.connectionId,
+        operationKind: "set_range",
       },
     };
   }
@@ -129,6 +140,8 @@ export class SetRangeRecoveryCoordinator implements SetRangeRecovery {
     const registration = await this.#client.registerRecoveryBaseline({
       ...prepared.correlation,
       snapshotId: prepared.snapshotId,
+      snapshotDigest: prepared.snapshotDigest,
+      footprintDigest: prepared.footprintDigest,
       baseline,
     });
     const localDigest = await digestSnapshot(baseline);
@@ -611,11 +624,15 @@ export function snapshotsEqual(left: SetRangeSnapshot, right: SetRangeSnapshot):
 
 export function canonicalSnapshotJSON(snapshot: SetRangeSnapshot): string {
   assertValid("set_range snapshot", validateSchema("set_range_snapshot", snapshot));
+  return canonicalJSONValue(snapshot);
+}
+
+function canonicalJSONValue(value: unknown): string {
   // Match Go encoding/json's default string escaping used by the host after it
   // recursively sorts object keys. Replacing after JSON.stringify is safe:
   // these code points are escaped everywhere Go would escape them, including
   // inside property names.
-  return JSON.stringify(sortJson(snapshot))
+  return JSON.stringify(sortJson(value))
     .replaceAll("&", "\\u0026")
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e")
@@ -638,8 +655,20 @@ export function decodeSnapshotChunks(chunks: readonly string[]): SetRangeSnapsho
 }
 
 export async function digestSnapshot(snapshot: SetRangeSnapshot): Promise<string> {
+  return digestCanonicalJSON(canonicalSnapshotJSON(snapshot));
+}
+
+export async function digestFootprint(snapshot: SetRangeSnapshot): Promise<string> {
+  return digestJSONValue(snapshot.footprint);
+}
+
+async function digestJSONValue(value: unknown): Promise<string> {
+  return digestCanonicalJSON(canonicalJSONValue(value));
+}
+
+async function digestCanonicalJSON(canonical: string): Promise<string> {
   if (!globalThis.crypto?.subtle) throw new Error("Web Crypto SHA-256 is unavailable");
-  const bytes = new TextEncoder().encode(canonicalSnapshotJSON(snapshot));
+  const bytes = new TextEncoder().encode(canonical);
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
   return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

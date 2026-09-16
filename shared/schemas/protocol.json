@@ -26,6 +26,16 @@
       "pattern": "^1\\.[0-9]+\\.[0-9]+$",
       "description": "Version1.0.0 initially; unknown major versions are rejected."
     },
+    "recovery_operation_kind": {
+      "type": "string",
+      "enum": [
+        "set_range",
+        "delete_sheet",
+        "delete_rows",
+        "delete_columns"
+      ],
+      "description": "Operation kinds with a versioned recovery contract. Runtime capability gates still decide whether a kind may claim restore support."
+    },
     "acknowledgement": {
       "type": "object",
       "additionalProperties": false,
@@ -389,6 +399,9 @@
         "connection_id": {
           "$ref": "#/$defs/identifier"
         },
+        "operation_kind": {
+          "$ref": "#/$defs/recovery_operation_kind"
+        },
         "snapshot_id": {
           "$ref": "#/$defs/identifier"
         },
@@ -404,6 +417,7 @@
         "delivery_id",
         "operation_id",
         "connection_id",
+        "operation_kind",
         "snapshot_id",
         "snapshot"
       ],
@@ -423,6 +437,10 @@
           "type": "string",
           "pattern": "^[a-f0-9]{64}$"
         },
+        "footprint_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
         "restore_token": {
           "$ref": "#/$defs/token"
         }
@@ -431,6 +449,7 @@
         "version",
         "snapshot_id",
         "snapshot_digest",
+        "footprint_digest",
         "restore_token"
       ],
       "description": "Durable ACK that the host bound the verified snapshot digest to the source operation before mutation."
@@ -460,8 +479,19 @@
         "connection_id": {
           "$ref": "#/$defs/identifier"
         },
+        "operation_kind": {
+          "$ref": "#/$defs/recovery_operation_kind"
+        },
         "snapshot_id": {
           "$ref": "#/$defs/identifier"
+        },
+        "snapshot_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "footprint_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
         },
         "baseline": {
           "$ref": "#/$defs/set_range_snapshot"
@@ -475,7 +505,10 @@
         "delivery_id",
         "operation_id",
         "connection_id",
+        "operation_kind",
         "snapshot_id",
+        "snapshot_digest",
+        "footprint_digest",
         "baseline"
       ],
       "description": "Authenticated transient Add-in registration. The host hashes the verified post-mutation baseline but persists only its digest."
@@ -494,6 +527,9 @@
           "type": "string",
           "pattern": "^[a-f0-9]{64}$"
         },
+        "baseline_attestation": {
+          "$ref": "#/$defs/token"
+        },
         "state": {
           "const": "ready"
         }
@@ -502,6 +538,7 @@
         "version",
         "snapshot_id",
         "baseline_digest",
+        "baseline_attestation",
         "state"
       ],
       "description": "Durable ACK that the host independently hashed and registered the actual post-mutation baseline."
@@ -531,13 +568,22 @@
       "properties": {
         "version": { "$ref": "#/$defs/version" },
         "source_operation_id": { "$ref": "#/$defs/identifier" },
+        "operation_kind": { "$ref": "#/$defs/recovery_operation_kind" },
         "snapshot_id": { "$ref": "#/$defs/identifier" },
         "snapshot_digest": {
           "type": "string",
           "pattern": "^[a-f0-9]{64}$"
+        },
+        "footprint_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "baseline_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
         }
       },
-      "required": ["version", "source_operation_id", "snapshot_id", "snapshot_digest"],
+      "required": ["version", "source_operation_id", "operation_kind", "snapshot_id", "snapshot_digest", "footprint_digest", "baseline_digest"],
       "description": "Host-verified source binding. It is valid only for the current correlated restore delivery."
     },
     "recovery_restored_registration": {

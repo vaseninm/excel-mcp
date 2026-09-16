@@ -354,6 +354,7 @@ test("recovery snapshot registration is authenticated, validated and correlation
           version: "1.0.0",
           snapshot_id: request.snapshot_id,
           snapshot_digest: "a".repeat(64),
+          footprint_digest: "b".repeat(64),
           restore_token: "restore-v1.payload.signature",
         }),
       );
@@ -376,6 +377,7 @@ test("recovery snapshot registration is authenticated, validated and correlation
     deliveryId: "delivery-1",
     operationId: "op-1",
     connectionId: "addin-1",
+    operationKind: "set_range",
     snapshotId: "snapshot-1",
     snapshot,
   });
@@ -388,6 +390,7 @@ test("recovery snapshot registration is authenticated, validated and correlation
     delivery_id: "delivery-1",
     operation_id: "op-1",
     connection_id: "addin-1",
+    operation_kind: "set_range",
     snapshot_id: "snapshot-1",
     snapshot,
   });
@@ -402,6 +405,7 @@ test("recovery registration rejects a mismatched snapshot response", async (t) =
           version: "1.0.0",
           snapshot_id: "snapshot-other",
           snapshot_digest: "a".repeat(64),
+          footprint_digest: "b".repeat(64),
           restore_token: "restore-v1.payload.signature",
         }),
       );
@@ -416,6 +420,7 @@ test("recovery registration rejects a mismatched snapshot response", async (t) =
         deliveryId: "delivery-1",
         operationId: "op-1",
         connectionId: "addin-1",
+        operationKind: "set_range",
         snapshotId: "snapshot-1",
         snapshot: {
           version: 1,
@@ -441,6 +446,7 @@ test("recovery baseline registration is authenticated and correlation-complete",
           version: "1.0.0",
           snapshot_id: request.snapshot_id,
           baseline_digest: "b".repeat(64),
+          baseline_attestation: "baseline-v1.payload.signature",
           state: "ready",
         }),
       );
@@ -463,7 +469,10 @@ test("recovery baseline registration is authenticated and correlation-complete",
     deliveryId: "delivery-1",
     operationId: "op-1",
     connectionId: "addin-1",
+    operationKind: "set_range",
     snapshotId: "snapshot-1",
+    snapshotDigest: "a".repeat(64),
+    footprintDigest: "c".repeat(64),
     baseline,
   });
   assert.equal(seen[0].authorization, `Bearer ${secret}`);
@@ -475,7 +484,10 @@ test("recovery baseline registration is authenticated and correlation-complete",
     delivery_id: "delivery-1",
     operation_id: "op-1",
     connection_id: "addin-1",
+    operation_kind: "set_range",
     snapshot_id: "snapshot-1",
+    snapshot_digest: "a".repeat(64),
+    footprint_digest: "c".repeat(64),
     baseline,
   });
   assert.equal(result.baseline_digest, "b".repeat(64));
@@ -489,8 +501,11 @@ test("restore authorization and restored commit preserve the exact delivery bind
         JSON.stringify({
           version: "1.0.0",
           source_operation_id: "operation-source",
+          operation_kind: "set_range",
           snapshot_id: "snapshot-1",
           snapshot_digest: "a".repeat(64),
+          footprint_digest: "b".repeat(64),
+          baseline_digest: "c".repeat(64),
         }),
       );
     },

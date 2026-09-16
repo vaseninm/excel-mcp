@@ -103,7 +103,7 @@
 ## 10. Safety и rollback
 
 - [x] 10.1 Реализовать preview response для delete sheet/rows/columns, large overwrite и object delete при `force: false` без mutation.
-- [ ] 10.2 Расширить token/recovery contract раннего slice на все поддерживаемые operation kinds: key id из отдельного keyring, snapshot digest, signed footprint/baseline и независимые readiness checks.
+- [x] 10.2 Расширить token/recovery contract раннего slice на все поддерживаемые operation kinds: key id из отдельного keyring, snapshot digest, signed footprint/baseline и независимые readiness checks.
 - [ ] 10.3 Расширить инертный snapshot раннего slice на полное поддерживаемое formatting и размеры строк/колонок без copy-all формул в A1.
 - [ ] 10.4 Расширить `restore_operation` на полный `set_range` footprint, восстанавливая только затронутые свойства и удаляя snapshot после проверки успешного restore.
 - [ ] 10.5 Добавить cleanup/recovery правила для orphaned/expired snapshot sheets без автоматического удаления потенциально нужных данных.

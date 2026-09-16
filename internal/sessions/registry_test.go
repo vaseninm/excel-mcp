@@ -20,6 +20,33 @@ type fakeClock struct {
 	now time.Time
 }
 
+func testRecoverySnapshot(snapshotID, token string) relay.RecoverySnapshotBinding {
+	return relay.RecoverySnapshotBinding{
+		OperationKind: "set_range", SnapshotID: snapshotID,
+		SnapshotDigest:  "1111111111111111111111111111111111111111111111111111111111111111",
+		FootprintDigest: "2222222222222222222222222222222222222222222222222222222222222222",
+		RestoreToken:    token,
+	}
+}
+
+func testRecoveryBaseline(snapshotID, digest string) relay.RecoveryBaselineBinding {
+	snapshot := testRecoverySnapshot(snapshotID, "unused")
+	return relay.RecoveryBaselineBinding{
+		OperationKind: snapshot.OperationKind, SnapshotID: snapshotID,
+		SnapshotDigest: snapshot.SnapshotDigest, FootprintDigest: snapshot.FootprintDigest,
+		BaselineDigest: digest, BaselineAttestation: "baseline-v1.payload.signature",
+	}
+}
+
+func testBaselineClaims(sourceOperationID, snapshotID, digest string) relay.BaselineAttestationClaims {
+	binding := testRecoveryBaseline(snapshotID, digest)
+	return relay.BaselineAttestationClaims{
+		SessionID: "session-a", SourceOperationID: sourceOperationID, OperationKind: binding.OperationKind,
+		SnapshotID: snapshotID, SnapshotDigest: binding.SnapshotDigest, FootprintDigest: binding.FootprintDigest,
+		BaselineDigest: digest,
+	}
+}
+
 func (c *fakeClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -219,7 +246,7 @@ func TestRecoverySnapshotRegistrationBindsCurrentDispatchAndPersistsPendingState
 	if _, err := registry.Enqueue(req); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.RegisterRecoverySnapshot(req.Correlation, "connection-a", "snapshot-before-dispatch", "restore-v1.payload.signature"); !errors.Is(err, relay.ErrCorrelationMismatch) {
+	if err := registry.RegisterRecoverySnapshot(req.Correlation, "connection-a", testRecoverySnapshot("snapshot-before-dispatch", "restore-v1.payload.signature")); !errors.Is(err, relay.ErrCorrelationMismatch) {
 		t.Fatalf("queued registration error = %v, want correlation mismatch", err)
 	}
 	delivery, err := registry.Next(context.Background(), "session-a", "connection-a")
@@ -227,11 +254,11 @@ func TestRecoverySnapshotRegistrationBindsCurrentDispatchAndPersistsPendingState
 		t.Fatal(err)
 	}
 	correlation := delivery.Snapshot.Correlation
-	if err := registry.RegisterRecoverySnapshot(correlation, "connection-a", "snapshot-1", "restore-v1.payload.signature"); err != nil {
+	if err := registry.RegisterRecoverySnapshot(correlation, "connection-a", testRecoverySnapshot("snapshot-1", "restore-v1.payload.signature")); err != nil {
 		t.Fatal(err)
 	}
 	// The exact HTTP retry is idempotent.
-	if err := registry.RegisterRecoverySnapshot(correlation, "connection-a", "snapshot-1", "restore-v1.payload.signature"); err != nil {
+	if err := registry.RegisterRecoverySnapshot(correlation, "connection-a", testRecoverySnapshot("snapshot-1", "restore-v1.payload.signature")); err != nil {
 		t.Fatalf("idempotent registration: %v", err)
 	}
 	status, err := registry.OperationStatus(correlation.OperationID)
@@ -241,31 +268,31 @@ func TestRecoverySnapshotRegistrationBindsCurrentDispatchAndPersistsPendingState
 	if status.Record.Recovery.State != "pending" || status.Record.Recovery.SnapshotID != "snapshot-1" || status.Record.Recovery.RestoreToken != "restore-v1.payload.signature" || status.Record.Recovery.Reason != operations.RecoveryReasonBaselinePending {
 		t.Fatalf("durable recovery = %+v", status.Record.Recovery)
 	}
-	if err := registry.RegisterRecoverySnapshot(correlation, "connection-b", "snapshot-1", "restore-v1.payload.signature"); !errors.Is(err, ErrSessionDisconnected) {
+	if err := registry.RegisterRecoverySnapshot(correlation, "connection-b", testRecoverySnapshot("snapshot-1", "restore-v1.payload.signature")); !errors.Is(err, ErrSessionDisconnected) {
 		t.Fatalf("wrong connection error = %v, want disconnected", err)
 	}
 	stale := correlation
 	stale.DeliveryID = "stale-delivery"
-	if err := registry.RegisterRecoverySnapshot(stale, "connection-a", "snapshot-1", "restore-v1.payload.signature"); !errors.Is(err, relay.ErrCorrelationMismatch) {
+	if err := registry.RegisterRecoverySnapshot(stale, "connection-a", testRecoverySnapshot("snapshot-1", "restore-v1.payload.signature")); !errors.Is(err, relay.ErrCorrelationMismatch) {
 		t.Fatalf("stale correlation error = %v, want mismatch", err)
 	}
-	if err := registry.RegisterRecoverySnapshot(correlation, "connection-a", "snapshot-2", "restore-v1.other.signature"); !errors.Is(err, relay.ErrCorrelationMismatch) {
+	if err := registry.RegisterRecoverySnapshot(correlation, "connection-a", testRecoverySnapshot("snapshot-2", "restore-v1.other.signature")); !errors.Is(err, relay.ErrCorrelationMismatch) {
 		t.Fatalf("replacement registration error = %v, want mismatch", err)
 	}
-	if err := registry.RegisterRecoveryBaseline(correlation, "connection-b", "snapshot-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); !errors.Is(err, ErrSessionDisconnected) {
+	if err := registry.RegisterRecoveryBaseline(correlation, "connection-b", testRecoveryBaseline("snapshot-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")); !errors.Is(err, ErrSessionDisconnected) {
 		t.Fatalf("wrong-connection baseline error = %v, want disconnected", err)
 	}
-	if err := registry.RegisterRecoveryBaseline(stale, "connection-a", "snapshot-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); !errors.Is(err, relay.ErrCorrelationMismatch) {
+	if err := registry.RegisterRecoveryBaseline(stale, "connection-a", testRecoveryBaseline("snapshot-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")); !errors.Is(err, relay.ErrCorrelationMismatch) {
 		t.Fatalf("stale baseline error = %v, want mismatch", err)
 	}
 	baselineDigest := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	if err := registry.RegisterRecoveryBaseline(correlation, "connection-a", "snapshot-1", baselineDigest); err != nil {
+	if err := registry.RegisterRecoveryBaseline(correlation, "connection-a", testRecoveryBaseline("snapshot-1", baselineDigest)); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.RegisterRecoveryBaseline(correlation, "connection-a", "snapshot-1", baselineDigest); err != nil {
+	if err := registry.RegisterRecoveryBaseline(correlation, "connection-a", testRecoveryBaseline("snapshot-1", baselineDigest)); err != nil {
 		t.Fatalf("idempotent baseline registration: %v", err)
 	}
-	if err := registry.RegisterRecoveryBaseline(correlation, "connection-a", "snapshot-1", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); !errors.Is(err, operations.ErrOperationConflict) {
+	if err := registry.RegisterRecoveryBaseline(correlation, "connection-a", testRecoveryBaseline("snapshot-1", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")); !errors.Is(err, operations.ErrOperationConflict) {
 		t.Fatalf("conflicting baseline registration = %v", err)
 	}
 	status, err = registry.OperationStatus(correlation.OperationID)
@@ -293,10 +320,10 @@ func TestRestoreAuthorizationRequiresCurrentDeliveryAndDurableReadySource(t *tes
 		t.Fatal(err)
 	}
 	const token = "restore-v1.payload.signature"
-	if err := registry.RegisterRecoverySnapshot(sourceDelivery.Snapshot.Correlation, "connection-a", "snapshot-1", token); err != nil {
+	if err := registry.RegisterRecoverySnapshot(sourceDelivery.Snapshot.Correlation, "connection-a", testRecoverySnapshot("snapshot-1", token)); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.RegisterRecoveryBaseline(sourceDelivery.Snapshot.Correlation, "connection-a", "snapshot-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); err != nil {
+	if err := registry.RegisterRecoveryBaseline(sourceDelivery.Snapshot.Correlation, "connection-a", testRecoveryBaseline("snapshot-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")); err != nil {
 		t.Fatal(err)
 	}
 	ready := operations.Recovery{State: "ready", SnapshotID: "snapshot-1", RestoreToken: token}
@@ -317,15 +344,15 @@ func TestRestoreAuthorizationRequiresCurrentDeliveryAndDurableReadySource(t *tes
 	}
 	claims := relay.RestoreTokenClaims{
 		SessionID: "session-a", SourceOperationID: string(source.Correlation.OperationID), OperationKind: "set_range",
-		SnapshotID: "snapshot-1", SnapshotDigest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		SnapshotID: "snapshot-1", SnapshotDigest: testRecoverySnapshot("snapshot-1", token).SnapshotDigest,
 	}
-	if err := registry.AuthorizeRecoveryRestore(restoreDelivery.Snapshot.Correlation, "connection-b", claims, token); !errors.Is(err, ErrSessionDisconnected) {
+	if err := registry.AuthorizeRecoveryRestore(restoreDelivery.Snapshot.Correlation, "connection-b", claims, testBaselineClaims(claims.SourceOperationID, claims.SnapshotID, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), token); !errors.Is(err, ErrSessionDisconnected) {
 		t.Fatalf("wrong connection authorization = %v", err)
 	}
-	if err := registry.AuthorizeRecoveryRestore(restoreDelivery.Snapshot.Correlation, "connection-a", claims, "different-token"); !errors.Is(err, relay.ErrCorrelationMismatch) {
+	if err := registry.AuthorizeRecoveryRestore(restoreDelivery.Snapshot.Correlation, "connection-a", claims, testBaselineClaims(claims.SourceOperationID, claims.SnapshotID, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "different-token"); !errors.Is(err, relay.ErrCorrelationMismatch) {
 		t.Fatalf("wrong delivered token authorization = %v", err)
 	}
-	if err := registry.AuthorizeRecoveryRestore(restoreDelivery.Snapshot.Correlation, "connection-a", claims, token); err != nil {
+	if err := registry.AuthorizeRecoveryRestore(restoreDelivery.Snapshot.Correlation, "connection-a", claims, testBaselineClaims(claims.SourceOperationID, claims.SnapshotID, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), token); err != nil {
 		t.Fatal(err)
 	}
 	if err := registry.MarkRecoveryRestored(restoreDelivery.Snapshot.Correlation, "connection-a", claims, token); err != nil {
