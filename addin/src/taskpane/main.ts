@@ -10,6 +10,7 @@ import { RelayClient } from "../bridge/relay-client";
 import { AddinTransport, type TransportStatus, type WorkbookIdentity } from "../bridge/transport";
 import {
   createCopyRangeIntegrationHandler,
+  createModifyObjectPreviewHandler,
   createModifySheetHandler,
   createModifyStructureHandler,
   createReadHandlers,
@@ -87,6 +88,7 @@ function mount(): void {
     const restorer = new HostVerifiedSetRangeRestorer({ store: recoveryStore, client });
     const handlers = {
       ...createReadHandlers(adapter, client),
+      modify_object: createModifyObjectPreviewHandler(),
       modify_sheet: createModifySheetHandler(sheetAdapter),
       modify_structure: createModifyStructureHandler(structureAdapter),
       recalculate: createRecalculateHandler(adapter),

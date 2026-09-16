@@ -4,6 +4,7 @@ import { loadBridgeModule } from "./helpers/load-module.mjs";
 
 const {
   createCopyRangeIntegrationHandler,
+  createModifyObjectPreviewHandler,
   createReadHandlers,
   createRecalculateHandler,
   createRestoreOperationHandler,
@@ -539,6 +540,115 @@ test("formula-safe set handler exists for tests but is absent from the read tabl
     snapshot_id: "snapshot-1",
     restore_token: "restore-v1.payload.signature",
   });
+});
+
+test("large set_range returns a canonical preview before snapshot or Excel execution", async () => {
+  const fake = fakeAdapter();
+  const snapshots = fakeRecovery();
+  const handler = createSetRangeHandler(fake.adapter, snapshots.recovery);
+  const values = Array.from({ length: 10_001 }, (_, row) => [row]);
+  const outcome = await handler({
+    args: { sheet: "Data", range: "$A$10001:$A$1", values, force: false },
+    operationId: "op-large-preview",
+    session: "session-a",
+    tool: "set_range",
+    requestId: "request-large-preview",
+    nonce: "nonce-large-preview",
+    deliveryId: "delivery-large-preview",
+    connectionId: "addin-1",
+  });
+  assert.deepEqual(outcome, {
+    result: {
+      requires_confirmation: true,
+      session: "session-a",
+      scope: "range",
+      sheet: "Data",
+      affected_range: "A1:A10001",
+      summary: "Overwrite 10001 cells in Data!A1:A10001",
+      restore_supported: true,
+    },
+  });
+  assert.deepEqual(fake.calls, []);
+  assert.deepEqual(snapshots.calls, []);
+});
+
+test("the 10000-cell boundary executes and force confirms a larger overwrite", async () => {
+  const fake = fakeAdapter();
+  const snapshots = fakeRecovery();
+  const handler = createSetRangeHandler(fake.adapter, snapshots.recovery);
+
+  await handler({
+    args: {
+      sheet: "Data",
+      range: "A1:A10000",
+      number_formats: Array.from({ length: 10_000 }, () => ["0"]),
+    },
+    operationId: "op-boundary",
+    session: "session-a",
+    tool: "set_range",
+    requestId: "request-boundary",
+    nonce: "nonce-boundary",
+    deliveryId: "delivery-boundary",
+    connectionId: "addin-1",
+  });
+  await handler({
+    args: {
+      sheet: "Data",
+      range: "A1:A10001",
+      number_formats: Array.from({ length: 10_001 }, () => ["0"]),
+      force: true,
+    },
+    operationId: "op-large-force",
+    session: "session-a",
+    tool: "set_range",
+    requestId: "request-large-force",
+    nonce: "nonce-large-force",
+    deliveryId: "delivery-large-force",
+    connectionId: "addin-1",
+  });
+
+  assert.equal(fake.calls.length, 2);
+  assert.equal(snapshots.calls.filter(([method]) => method === "prepare").length, 2);
+});
+
+test("modify_object delete is preview-only until object adapters exist", async () => {
+  const handler = createModifyObjectPreviewHandler();
+  const context = {
+    args: {
+      object_type: "pivot_table",
+      action: "delete",
+      sheet: "Data",
+      name: "Pivot1",
+    },
+    session: "session-a",
+    tool: "modify_object",
+    requestId: "request-object",
+    nonce: "nonce-object",
+    deliveryId: "delivery-object",
+  };
+  assert.deepEqual(await handler(context), {
+    result: {
+      requires_confirmation: true,
+      session: "session-a",
+      scope: "object",
+      sheet: "Data",
+      affected_object: "Pivot1",
+      summary: "Delete pivot table 'Pivot1' on 'Data'",
+      restore_supported: false,
+    },
+  });
+  await assert.rejects(
+    () => handler({ ...context, args: { ...context.args, force: true } }),
+    (error) => error.code === "API_NOT_SUPPORTED" && error.mutationOutcome === "not_applied",
+  );
+  await assert.rejects(
+    () =>
+      handler({
+        ...context,
+        args: { object_type: "pivot_table", action: "list", sheet: "Data" },
+      }),
+    (error) => error.code === "API_NOT_SUPPORTED" && error.mutationOutcome === "not_applied",
+  );
 });
 
 test("recalculate handler returns explicit workbook scope and non-reversible mutation metadata", async () => {

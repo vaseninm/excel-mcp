@@ -1,6 +1,6 @@
 import { type CommandHandler, NormalizedError } from "../bridge/dispatcher";
 import { assertValid, validateSchema } from "../bridge/protocol";
-import { A1AddressError } from "./a1";
+import { A1AddressError, parseRangeAddress } from "./a1";
 import { isCursorExpired, isCursorInvalid } from "./cursor";
 import { ExcelSheetNotFoundError } from "./errors";
 import {
@@ -46,6 +46,8 @@ import type {
   ValueMatrix,
   WorkbookAdapter,
 } from "./types";
+
+export const largeOverwriteCellThreshold = 10_000;
 
 /** Read operations expose only compact metadata or explicitly requested cells. */
 export function createReadHandlers(
@@ -235,6 +237,22 @@ export function createSetRangeHandler(
       throw error;
     }
 
+    const target = parseRangeAddress(input.range);
+    const cellCount = target.rowCount * target.columnCount;
+    if (cellCount > largeOverwriteCellThreshold && args.force !== true) {
+      return {
+        result: {
+          requires_confirmation: true,
+          session: context.session,
+          scope: "range",
+          sheet: input.sheet,
+          affected_range: target.address,
+          summary: `Overwrite ${cellCount} cells in ${input.sheet}!${target.address}`,
+          restore_supported: true,
+        },
+      };
+    }
+
     let prepared: Awaited<ReturnType<SetRangeRecovery["prepare"]>>;
     try {
       prepared = await recovery.prepare(context, input);
@@ -322,6 +340,63 @@ export function createSetRangeHandler(
       mutation: { outcome: "applied", recovery: readyRecovery(prepared) },
     };
   };
+}
+
+/**
+ * Safety-only object handler used until the object adapters are implemented.
+ * It publishes a non-mutating delete preview without pretending that a
+ * confirmed object operation is already available.
+ */
+export function createModifyObjectPreviewHandler(): CommandHandler {
+  return async ({ args, session }) => {
+    const objectType = modifyObjectType(args.object_type);
+    const action = requiredString(args.action, "action");
+    const sheet = requiredString(args.sheet, "sheet");
+
+    if (action === "delete") {
+      const name = requiredString(args.name, "name");
+      if (args.force !== true) {
+        return {
+          result: {
+            requires_confirmation: true,
+            session,
+            scope: "object",
+            sheet,
+            affected_object: name,
+            summary: `Delete ${objectType.replaceAll("_", " ")} '${name}' on '${sheet}'`,
+            restore_supported: false,
+          },
+        };
+      }
+    }
+
+    throw notApplied(
+      "API_NOT_SUPPORTED",
+      "Object execution is not available until the object adapters are implemented",
+    );
+  };
+}
+
+type ModifyObjectType =
+  | "table"
+  | "chart"
+  | "pivot_table"
+  | "named_range"
+  | "conditional_format"
+  | "data_validation";
+
+function modifyObjectType(value: unknown): ModifyObjectType {
+  if (
+    value === "table" ||
+    value === "chart" ||
+    value === "pivot_table" ||
+    value === "named_range" ||
+    value === "conditional_format" ||
+    value === "data_validation"
+  ) {
+    return value;
+  }
+  throw notApplied("INVALID_ARGUMENTS", "modify_object object_type is not supported");
 }
 
 function setRangeSummary(result: Awaited<ReturnType<WorkbookAdapter["setRange"]>>): string {

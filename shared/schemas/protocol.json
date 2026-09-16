@@ -1198,7 +1198,7 @@
         "range",
         "operation_id"
       ],
-      "description": "Write supplied properties. Matrices must match the target independently; null formula slots select the corresponding value path and therefore require a values matrix. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: small writes execute.",
+      "description": "Write supplied properties. Matrices must match the target independently; null formula slots select the corresponding value path and therefore require a values matrix. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: writes of at most 10000 cells execute, while larger targets preview unless force is true.",
       "anyOf": [
         {
           "required": [

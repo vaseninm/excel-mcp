@@ -193,7 +193,7 @@ export type ToolGetRange = {
   cursor?: Token;
 };
 /**
- * Write supplied properties. Matrices must match the target independently; null formula slots select the corresponding value path and therefore require a values matrix. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: small writes execute.
+ * Write supplied properties. Matrices must match the target independently; null formula slots select the corresponding value path and therefore require a values matrix. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: writes of at most 10000 cells execute, while larger targets preview unless force is true.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
  * via the `definition` "tool_set_range".
