@@ -1131,6 +1131,28 @@
     }
   },
   {
+    "name": "freeze first unfrozen cell",
+    "schema": "tool_modify_structure",
+    "valid": true,
+    "data": {
+      "action": "freeze_panes",
+      "sheet": "Data",
+      "range": "$C$4",
+      "operation_id": "op-a"
+    }
+  },
+  {
+    "name": "freeze rejects a multi-cell range",
+    "schema": "tool_modify_structure",
+    "valid": false,
+    "data": {
+      "action": "freeze_panes",
+      "sheet": "Data",
+      "range": "A1:B2",
+      "operation_id": "op-a"
+    }
+  },
+  {
     "name": "chart list read",
     "schema": "tool_modify_object",
     "valid": true,

@@ -26,10 +26,12 @@ import type { SheetAdapter } from "./sheets";
 import {
   type ColumnStructureInput,
   prepareColumns,
+  prepareFreezePanes,
   prepareRange,
   prepareRows,
   type RangeStructureInput,
   type RowStructureInput,
+  type SheetStructureInput,
   type StructureAdapter,
 } from "./structure";
 import type {
@@ -494,19 +496,25 @@ export function createModifyStructureHandler(adapter: StructureAdapter): Command
     const sheet = requiredString(args.sheet, "sheet");
     const isRowAction = action.endsWith("_rows");
     const isAutofit = action === "autofit_rows" || action === "autofit_columns";
+    const isRangeAction =
+      isAutofit || action === "freeze_panes" || action === "merge" || action === "unmerge";
     const isDelete = action === "delete_rows" || action === "delete_columns";
 
-    let input: RowStructureInput | ColumnStructureInput | RangeStructureInput;
+    let input: RowStructureInput | ColumnStructureInput | RangeStructureInput | SheetStructureInput;
     let affectedRange: string;
     try {
-      if (isAutofit) {
+      if (isRangeAction) {
         const rangeInput: RangeStructureInput = {
           sheet,
           range: requiredString(args.range, "range"),
         };
-        const prepared = prepareRange(rangeInput);
+        const prepared =
+          action === "freeze_panes" ? prepareFreezePanes(rangeInput) : prepareRange(rangeInput);
         input = prepared;
         affectedRange = prepared.range;
+      } else if (action === "unfreeze_panes") {
+        input = { sheet };
+        affectedRange = "A1";
       } else if (isRowAction || action === "set_row_height") {
         const rowInput: RowStructureInput = {
           sheet,
@@ -561,6 +569,26 @@ export function createModifyStructureHandler(adapter: StructureAdapter): Command
           axis: action === "autofit_rows" ? "rows" : "columns",
         });
       }
+      if (action === "freeze_panes") {
+        const result = await adapter.freezePanes(input as RangeStructureInput);
+        return appliedStructureResult(action, result, {
+          first_unfrozen_cell: result.address,
+        });
+      }
+      if (action === "unfreeze_panes") {
+        const result = await adapter.unfreezePanes(input as SheetStructureInput);
+        return appliedStructureResult(action, result, {
+          first_unfrozen_cell: result.address,
+        });
+      }
+      if (action === "merge" || action === "unmerge") {
+        const rangeInput = input as RangeStructureInput;
+        const result =
+          action === "merge"
+            ? await adapter.mergeRange(rangeInput)
+            : await adapter.unmergeRange(rangeInput);
+        return appliedStructureResult(action, result, { merged: action === "merge" });
+      }
       if (isRowAction || action === "set_row_height") {
         const rowInput = input as RowStructureInput;
         const result =
@@ -608,6 +636,9 @@ export function createModifyStructureHandler(adapter: StructureAdapter): Command
       if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
         throw notApplied("INVALID_ARGUMENTS", error.message);
       }
+      if (error instanceof ExcelAdapterCapabilityError) {
+        throw notApplied(error.code, error.message);
+      }
       throw error;
     }
   };
@@ -625,7 +656,11 @@ type ImplementedStructureAction =
   | "unhide_columns"
   | "set_column_width"
   | "autofit_rows"
-  | "autofit_columns";
+  | "autofit_columns"
+  | "freeze_panes"
+  | "unfreeze_panes"
+  | "merge"
+  | "unmerge";
 
 function modifyStructureAction(value: unknown): ImplementedStructureAction {
   if (
@@ -640,17 +675,13 @@ function modifyStructureAction(value: unknown): ImplementedStructureAction {
     value === "unhide_columns" ||
     value === "set_column_width" ||
     value === "autofit_rows" ||
-    value === "autofit_columns"
-  ) {
-    return value;
-  }
-  if (
+    value === "autofit_columns" ||
     value === "freeze_panes" ||
     value === "unfreeze_panes" ||
     value === "merge" ||
     value === "unmerge"
   ) {
-    throw notApplied("API_NOT_SUPPORTED", `${String(value)} is not implemented yet`);
+    return value;
   }
   throw notApplied("INVALID_ARGUMENTS", "modify_structure action is not supported");
 }
@@ -709,6 +740,14 @@ function structureActionPastTense(action: ImplementedStructureAction): string {
       return "Autofitted rows in";
     case "autofit_columns":
       return "Autofitted columns in";
+    case "freeze_panes":
+      return "Froze panes at";
+    case "unfreeze_panes":
+      return "Unfroze panes at";
+    case "merge":
+      return "Merged";
+    case "unmerge":
+      return "Unmerged";
   }
 }
 

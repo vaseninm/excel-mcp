@@ -309,6 +309,17 @@ function fakeStructure({ missing = false } = {}) {
             id: "sheet-data",
             name,
             isNullObject: false,
+            freezePanes: {
+              unfreeze() {
+                state.operations.push({ kind: "unfreeze-panes" });
+              },
+              freezeRows(count) {
+                state.operations.push({ kind: "freeze-rows", count });
+              },
+              freezeColumns(count) {
+                state.operations.push({ kind: "freeze-columns", count });
+              },
+            },
             load(properties) {
               state.operations.push({ kind: "load-sheet", properties });
             },
@@ -338,6 +349,12 @@ function fakeStructure({ missing = false } = {}) {
                 },
                 delete(direction) {
                   state.operations.push({ kind: "delete", address, direction });
+                },
+                merge(across) {
+                  state.operations.push({ kind: "merge", address, across });
+                },
+                unmerge() {
+                  state.operations.push({ kind: "unmerge", address });
                 },
                 set rowHidden(value) {
                   state.operations.push({ kind: "row-hidden", address, value });
@@ -490,5 +507,63 @@ test("structure sizing rejects invalid dimensions and autofit ranges before Exce
   ]) {
     await assert.rejects(invoke);
   }
+  assert.equal(excel.state.runs, 0);
+});
+
+test("structure adapter maps a first-unfrozen cell to native pane counts", async () => {
+  const excel = fakeStructure();
+  const adapter = new OfficeStructureAdapter(excel.run, () => true);
+  assert.deepEqual(await adapter.freezePanes({ sheet: "Data", range: "$C$4" }), {
+    workbook: "Book.xlsx",
+    sheet: "Data",
+    sheetId: "sheet-data",
+    address: "C4",
+  });
+  assert.equal((await adapter.freezePanes({ sheet: "Data", range: "A1" })).address, "A1");
+  assert.equal((await adapter.unfreezePanes({ sheet: "Data" })).address, "A1");
+  assert.deepEqual(
+    excel.state.operations.filter(({ kind }) => kind.includes("freeze")),
+    [
+      { kind: "unfreeze-panes" },
+      { kind: "freeze-rows", count: 3 },
+      { kind: "freeze-columns", count: 2 },
+      { kind: "unfreeze-panes" },
+      { kind: "unfreeze-panes" },
+    ],
+  );
+});
+
+test("structure adapter merges and unmerges canonical native ranges", async () => {
+  const excel = fakeStructure();
+  const adapter = new OfficeStructureAdapter(excel.run, () => true);
+  assert.equal((await adapter.mergeRange({ sheet: "Data", range: "B2:A1" })).address, "A1:B2");
+  assert.equal(
+    (await adapter.unmergeRange({ sheet: "Data", range: "$C$3:$D$4" })).address,
+    "C3:D4",
+  );
+  assert.deepEqual(
+    excel.state.operations.filter(({ kind }) => kind === "merge" || kind === "unmerge"),
+    [
+      { kind: "merge", address: "A1:B2", across: false },
+      { kind: "unmerge", address: "C3:D4" },
+    ],
+  );
+});
+
+test("pane and merge capability checks fail before Excel.run", async () => {
+  const excel = fakeStructure();
+  const adapter = new OfficeStructureAdapter(excel.run, () => false);
+  await assert.rejects(
+    () => adapter.freezePanes({ sheet: "Data", range: "B2" }),
+    (error) => error?.code === "API_NOT_SUPPORTED" && /1\.7/.test(error.message),
+  );
+  await assert.rejects(
+    () => adapter.mergeRange({ sheet: "Data", range: "A1:B2" }),
+    (error) => error?.code === "API_NOT_SUPPORTED" && /1\.2/.test(error.message),
+  );
+  await assert.rejects(
+    () => adapter.freezePanes({ sheet: "Data", range: "A1:A2" }),
+    (error) => error?.code === "INVALID_ARGUMENTS",
+  );
   assert.equal(excel.state.runs, 0);
 });

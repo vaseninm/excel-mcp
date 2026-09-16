@@ -87,6 +87,42 @@ function fakeStructureAdapter() {
           address: input.range,
         };
       },
+      async freezePanes(input) {
+        calls.push({ method: "freezePanes", input });
+        return {
+          workbook: "Book.xlsx",
+          sheet: input.sheet,
+          sheetId: "sheet-data",
+          address: input.range,
+        };
+      },
+      async unfreezePanes(input) {
+        calls.push({ method: "unfreezePanes", input });
+        return {
+          workbook: "Book.xlsx",
+          sheet: input.sheet,
+          sheetId: "sheet-data",
+          address: "A1",
+        };
+      },
+      async mergeRange(input) {
+        calls.push({ method: "mergeRange", input });
+        return {
+          workbook: "Book.xlsx",
+          sheet: input.sheet,
+          sheetId: "sheet-data",
+          address: input.range,
+        };
+      },
+      async unmergeRange(input) {
+        calls.push({ method: "unmergeRange", input });
+        return {
+          workbook: "Book.xlsx",
+          sheet: input.sheet,
+          sheetId: "sheet-data",
+          address: input.range,
+        };
+      },
     },
   };
 }
@@ -137,6 +173,10 @@ test("modify_structure maps native row and column actions with recovery unavaila
     { action: "set_column_width", sheet: "Data", column: "C", count: 2, width: 18 },
     { action: "autofit_rows", sheet: "Data", range: "B2:A1" },
     { action: "autofit_columns", sheet: "Data", range: "$C$3:$D$4" },
+    { action: "freeze_panes", sheet: "Data", range: "$C$4" },
+    { action: "unfreeze_panes", sheet: "Data" },
+    { action: "merge", sheet: "Data", range: "B2:A1" },
+    { action: "unmerge", sheet: "Data", range: "$C$3:$D$4" },
   ];
   const outcomes = [];
   for (const request of requests) outcomes.push(await handler(command(request)));
@@ -153,6 +193,10 @@ test("modify_structure maps native row and column actions with recovery unavaila
   assert.equal(outcomes[9].result.width, 18);
   assert.equal(outcomes[10].result.affected_range, "A1:B2");
   assert.equal(outcomes[11].result.affected_range, "C3:D4");
+  assert.equal(outcomes[12].result.first_unfrozen_cell, "C4");
+  assert.equal(outcomes[13].result.first_unfrozen_cell, "A1");
+  assert.equal(outcomes[14].result.merged, true);
+  assert.equal(outcomes[15].result.merged, false);
   for (const outcome of outcomes) {
     assert.equal(outcome.mutation.outcome, "applied");
     assert.deepEqual(outcome.mutation.recovery, {
@@ -175,11 +219,15 @@ test("modify_structure maps native row and column actions with recovery unavaila
       "setColumnWidth",
       "autofitRows",
       "autofitColumns",
+      "freezePanes",
+      "unfreezePanes",
+      "mergeRange",
+      "unmergeRange",
     ],
   );
 });
 
-test("modify_structure rejects invalid geometry and keeps later actions explicitly unsupported", async () => {
+test("modify_structure rejects invalid geometry before calling its adapter", async () => {
   const fake = fakeStructureAdapter();
   const handler = createModifyStructureHandler(fake.adapter);
   await assert.rejects(
@@ -205,7 +253,11 @@ test("modify_structure rejects invalid geometry and keeps later actions explicit
   );
   await assert.rejects(
     () => handler(command({ action: "freeze_panes", sheet: "Data", range: "A1:A2" })),
-    (error) => error?.code === "API_NOT_SUPPORTED" && error?.mutationOutcome === "not_applied",
+    (error) => error?.code === "INVALID_ARGUMENTS" && error?.mutationOutcome === "not_applied",
+  );
+  await assert.rejects(
+    () => handler(command({ action: "freeze_panes", sheet: "Data", range: "A:A" })),
+    (error) => error?.code === "INVALID_ARGUMENTS" && error?.mutationOutcome === "not_applied",
   );
   assert.deepEqual(fake.calls, []);
 });

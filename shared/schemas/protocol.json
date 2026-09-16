@@ -1667,6 +1667,25 @@
         },
         {
           "if": {
+            "properties": {
+              "action": {
+                "const": "freeze_panes"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "range": {
+                "$ref": "#/$defs/cell"
+              }
+            }
+          }
+        },
+        {
+          "if": {
             "anyOf": [
               {
                 "properties": {
