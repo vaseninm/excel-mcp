@@ -22,6 +22,7 @@ import {
 } from "./range-pagination";
 import { RestoreConflictError, type SetRangeRecovery, type SetRangeRestorer } from "./rollback";
 import type {
+  CopyRangeInput,
   FormulaMatrix,
   GetRangeInput,
   InspectFormulaInput,
@@ -354,7 +355,75 @@ export function createRecalculateHandler(adapter: WorkbookAdapter): CommandHandl
       result: response,
       mutation: {
         outcome: "applied",
-        recovery: { state: "unavailable", reason: "recalculation_not_reversible" },
+        recovery: { state: "unavailable", reason: "recovery_not_supported" },
+      },
+    };
+  };
+}
+
+/**
+ * Integration-only copy handler used by the real Excel for Mac suite.
+ *
+ * Production must not register this handler until copy-specific snapshot and
+ * restore support is complete. Keeping the handler factory here lets the Mac
+ * suite exercise the real dispatcher/relay boundary without publishing an
+ * unsafe mutation in the normal taskpane build.
+ */
+export function createCopyRangeIntegrationHandler(adapter: WorkbookAdapter): CommandHandler {
+  return async ({ args, operationId }) => {
+    if (!operationId) {
+      throw notApplied("INVALID_ARGUMENTS", "copy_range requires an operation id");
+    }
+    const source = objectArgument(args.source, "source");
+    const destination = objectArgument(args.destination, "destination");
+    const input: CopyRangeInput = {
+      source: {
+        sheet: requiredString(source.sheet, "source.sheet"),
+        range: requiredString(source.range, "source.range"),
+      },
+      destination: {
+        sheet: requiredString(destination.sheet, "destination.sheet"),
+        range: requiredString(destination.range, "destination.range"),
+      },
+      mode: requestedCopyRangeMode(args.mode),
+    };
+
+    let result: Awaited<ReturnType<WorkbookAdapter["copyRange"]>>;
+    try {
+      result = await adapter.copyRange(input);
+    } catch (error) {
+      if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
+        throw notApplied("INVALID_ARGUMENTS", error.message);
+      }
+      if (error instanceof ExcelAdapterCapabilityError) {
+        throw notApplied(error.code, error.message);
+      }
+      throw error;
+    }
+
+    return {
+      result: {
+        success: true,
+        workbook: result.workbook,
+        mode: result.mode,
+        source: {
+          sheet: result.source.sheet,
+          sheet_id: result.source.sheetId,
+          address: result.source.address,
+        },
+        destination: {
+          sheet: result.destination.sheet,
+          sheet_id: result.destination.sheetId,
+          address: result.destination.address,
+          row_count: result.destination.rowCount,
+          column_count: result.destination.columnCount,
+          values: result.destination.values,
+        },
+        summary: `Copied ${result.source.sheet}!${result.source.address} to ${result.destination.sheet}!${result.destination.address}`,
+      },
+      mutation: {
+        outcome: "applied",
+        recovery: { state: "unavailable", reason: "recovery_not_supported" },
       },
     };
   };
@@ -407,6 +476,19 @@ function requiredString(value: unknown, name: string): string {
     throw notApplied("INVALID_ARGUMENTS", `${name} must be a non-empty string`);
   }
   return value;
+}
+
+function objectArgument(value: unknown, name: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw notApplied("INVALID_ARGUMENTS", `${name} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function requestedCopyRangeMode(value: unknown): NonNullable<CopyRangeInput["mode"]> {
+  if (value === undefined || value === "all") return "all";
+  if (value === "values" || value === "formulas" || value === "formats") return value;
+  throw notApplied("INVALID_ARGUMENTS", "mode must be all, values, formulas, or formats");
 }
 
 function requestedRecalculateMode(value: unknown): "workbook" | "full" {

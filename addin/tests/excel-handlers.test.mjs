@@ -3,6 +3,7 @@ import test from "node:test";
 import { loadBridgeModule } from "./helpers/load-module.mjs";
 
 const {
+  createCopyRangeIntegrationHandler,
   createReadHandlers,
   createRecalculateHandler,
   createRestoreOperationHandler,
@@ -110,6 +111,22 @@ function fakeAdapter() {
       async recalculate(input) {
         calls.push(["recalculate", input]);
         return { workbook: "Book.xlsx", mode: input.mode ?? "workbook", sheetCount: 3 };
+      },
+      async copyRange(input) {
+        calls.push(["copy", input]);
+        return {
+          workbook: "Book.xlsx",
+          mode: input.mode ?? "all",
+          source: { sheet: input.source.sheet, sheetId: "sheet-data", address: input.source.range },
+          destination: {
+            sheet: input.destination.sheet,
+            sheetId: "sheet-data",
+            address: input.destination.range,
+            rowCount: 1,
+            columnCount: 3,
+            values: [[22, 222, 2222]],
+          },
+        };
       },
     },
   };
@@ -549,7 +566,7 @@ test("recalculate handler returns explicit workbook scope and non-reversible mut
     },
     mutation: {
       outcome: "applied",
-      recovery: { state: "unavailable", reason: "recalculation_not_reversible" },
+      recovery: { state: "unavailable", reason: "recovery_not_supported" },
     },
   });
 });
@@ -580,6 +597,87 @@ test("recalculate handler defaults the mode and rejects invalid requests before 
     (error) => error.code === "INVALID_ARGUMENTS" && error.mutationOutcome === "not_applied",
   );
   assert.equal(fake.calls.length, 1);
+});
+
+test("integration-only copy handler preserves native endpoints and reports computed values", async () => {
+  const fake = fakeAdapter();
+  const handler = createCopyRangeIntegrationHandler(fake.adapter);
+  const outcome = await handler({
+    args: {
+      source: { sheet: "Data", range: "B1" },
+      destination: { sheet: "Data", range: "C1:E1" },
+      mode: "formulas",
+    },
+    operationId: "op-copy",
+    session: "session-a",
+    tool: "copy_range",
+    requestId: "request-copy",
+    nonce: "nonce-copy",
+    deliveryId: "delivery-copy",
+    connectionId: "addin-1",
+  });
+  assert.deepEqual(fake.calls, [
+    [
+      "copy",
+      {
+        source: { sheet: "Data", range: "B1" },
+        destination: { sheet: "Data", range: "C1:E1" },
+        mode: "formulas",
+      },
+    ],
+  ]);
+  assert.deepEqual(outcome, {
+    result: {
+      success: true,
+      workbook: "Book.xlsx",
+      mode: "formulas",
+      source: { sheet: "Data", sheet_id: "sheet-data", address: "B1" },
+      destination: {
+        sheet: "Data",
+        sheet_id: "sheet-data",
+        address: "C1:E1",
+        row_count: 1,
+        column_count: 3,
+        values: [[22, 222, 2222]],
+      },
+      summary: "Copied Data!B1 to Data!C1:E1",
+    },
+    mutation: {
+      outcome: "applied",
+      recovery: { state: "unavailable", reason: "recovery_not_supported" },
+    },
+  });
+});
+
+test("integration-only copy handler rejects malformed requests before the adapter", async () => {
+  const fake = fakeAdapter();
+  const handler = createCopyRangeIntegrationHandler(fake.adapter);
+  const context = {
+    args: {
+      source: { sheet: "Data", range: "B1" },
+      destination: { sheet: "Data", range: "C1" },
+    },
+    operationId: "op-copy",
+    session: "session-a",
+    tool: "copy_range",
+    requestId: "request-copy",
+    nonce: "nonce-copy",
+    deliveryId: "delivery-copy",
+    connectionId: "addin-1",
+  };
+  await assert.rejects(
+    () => handler({ ...context, operationId: undefined }),
+    (error) => error.code === "INVALID_ARGUMENTS" && error.mutationOutcome === "not_applied",
+  );
+  await assert.rejects(
+    () => handler({ ...context, args: { ...context.args, source: null } }),
+    (error) => error.code === "INVALID_ARGUMENTS" && error.mutationOutcome === "not_applied",
+  );
+  await assert.rejects(
+    () => handler({ ...context, args: { ...context.args, mode: "invalid" } }),
+    (error) => error.code === "INVALID_ARGUMENTS" && error.mutationOutcome === "not_applied",
+  );
+  assert.equal(fake.calls.length, 0);
 });
 
 test("minimal set handler accepts number formats but still refuses richer formatting", async () => {

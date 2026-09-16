@@ -9,6 +9,7 @@ import { browserPairingStorage, type PairingCredential, PairingStore } from "../
 import { RelayClient } from "../bridge/relay-client";
 import { AddinTransport, type TransportStatus, type WorkbookIdentity } from "../bridge/transport";
 import {
+  createCopyRangeIntegrationHandler,
   createReadHandlers,
   createRecalculateHandler,
   createRestoreOperationHandler,
@@ -83,6 +84,9 @@ function mount(): void {
       recalculate: createRecalculateHandler(adapter),
       set_range: createSetRangeHandler(adapter, recovery),
       restore_operation: createRestoreOperationHandler(restorer),
+      ...(import.meta.env.VITE_EXCEL_LIVE_MCP_INTEGRATION_COPY_RANGE === "1"
+        ? { copy_range: createCopyRangeIntegrationHandler(adapter) }
+        : {}),
     };
     const started = new AddinTransport({
       client,

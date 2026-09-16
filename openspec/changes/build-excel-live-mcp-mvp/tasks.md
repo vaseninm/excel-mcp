@@ -89,7 +89,7 @@
 - [x] 8.3 После записи загружать computed values и возвращать workbook/sheet/affected range/summary/after metadata.
 - [x] 8.4 Реализовать `copy_range` modes `all`, `values`, `formulas`, `formats` через native Excel copy behavior.
 - [x] 8.5 Реализовать `recalculate` modes `workbook` и `full` через Excel calculation engine.
-- [ ] 8.6 Добавить adapter tests для запрета formula-as-value и Mac integration tests относительных/абсолютных ссылок, fill right/down и computed results.
+- [x] 8.6 Добавить adapter tests для запрета formula-as-value и Mac integration tests относительных/абсолютных ссылок, fill right/down и computed results.
 
 ## 9. Листы и структура workbook
 

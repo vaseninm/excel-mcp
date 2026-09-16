@@ -55,6 +55,10 @@ test("taskpane offers pairing and publishes only the recovery-gated mutation sli
   assert.match(main, /createSetRangeHandler/);
   assert.match(main, /createRestoreOperationHandler/);
   assert.match(main, /HostVerifiedSetRangeRestorer/);
+  assert.match(
+    main,
+    /VITE_EXCEL_LIVE_MCP_INTEGRATION_COPY_RANGE === "1"[\s\S]*createCopyRangeIntegrationHandler/,
+  );
 
   const packageJson = JSON.parse(await read("package.json"));
   assert.deepEqual(packageJson.dependencies, {
@@ -131,4 +135,31 @@ test("production build emits taskpane and resolves every local asset reference",
     assert.ok(output.has(asset), `Missing emitted asset: ${asset}`);
   }
   assert.match(html, /Не подключено/);
+
+  const productionSource = result.output
+    .map((entry) => (entry.type === "chunk" ? entry.code : String(entry.source)))
+    .join("\n");
+  assert.doesNotMatch(
+    productionSource,
+    /copy_range requires an operation id/,
+    "normal production build must not register the integration-only copy handler",
+  );
+
+  const integrationResult = await build({
+    root: fileURLToPath(root),
+    logLevel: "silent",
+    define: {
+      "import.meta.env.VITE_EXCEL_LIVE_MCP_INTEGRATION_COPY_RANGE": JSON.stringify("1"),
+    },
+    build: { write: false },
+  });
+  assert.ok("output" in integrationResult);
+  const integrationSource = integrationResult.output
+    .map((entry) => (entry.type === "chunk" ? entry.code : String(entry.source)))
+    .join("\n");
+  assert.match(
+    integrationSource,
+    /copy_range requires an operation id/,
+    "integration build must register the native copy handler",
+  );
 });
