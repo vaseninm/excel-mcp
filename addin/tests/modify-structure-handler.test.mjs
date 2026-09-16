@@ -49,6 +49,10 @@ function fakeStructureAdapter() {
         calls.push({ method: "setRowsHidden", input, hidden });
         return rowResult(input);
       },
+      async setRowHeight(input, height) {
+        calls.push({ method: "setRowHeight", input, height });
+        return rowResult(input);
+      },
       async insertColumns(input) {
         calls.push({ method: "insertColumns", input });
         return columnResult(input);
@@ -60,6 +64,28 @@ function fakeStructureAdapter() {
       async setColumnsHidden(input, hidden) {
         calls.push({ method: "setColumnsHidden", input, hidden });
         return columnResult(input);
+      },
+      async setColumnWidth(input, width) {
+        calls.push({ method: "setColumnWidth", input, width });
+        return columnResult(input);
+      },
+      async autofitRows(input) {
+        calls.push({ method: "autofitRows", input });
+        return {
+          workbook: "Book.xlsx",
+          sheet: input.sheet,
+          sheetId: "sheet-data",
+          address: input.range,
+        };
+      },
+      async autofitColumns(input) {
+        calls.push({ method: "autofitColumns", input });
+        return {
+          workbook: "Book.xlsx",
+          sheet: input.sheet,
+          sheetId: "sheet-data",
+          address: input.range,
+        };
       },
     },
   };
@@ -103,10 +129,14 @@ test("modify_structure maps native row and column actions with recovery unavaila
     { action: "delete_rows", sheet: "Data", row: 3, count: 2, force: true },
     { action: "hide_rows", sheet: "Data", row: 5, count: 2 },
     { action: "unhide_rows", sheet: "Data", row: 5, count: 2 },
+    { action: "set_row_height", sheet: "Data", row: 2, count: 3, height: 24.5 },
     { action: "insert_columns", sheet: "Data", column: "C", count: 2 },
     { action: "delete_columns", sheet: "Data", column: "C", count: 2, force: true },
     { action: "hide_columns", sheet: "Data", column: "C", count: 2 },
     { action: "unhide_columns", sheet: "Data", column: "C", count: 2 },
+    { action: "set_column_width", sheet: "Data", column: "C", count: 2, width: 18 },
+    { action: "autofit_rows", sheet: "Data", range: "B2:A1" },
+    { action: "autofit_columns", sheet: "Data", range: "$C$3:$D$4" },
   ];
   const outcomes = [];
   for (const request of requests) outcomes.push(await handler(command(request)));
@@ -117,8 +147,12 @@ test("modify_structure maps native row and column actions with recovery unavaila
   );
   assert.equal(outcomes[2].result.hidden, true);
   assert.equal(outcomes[3].result.hidden, false);
-  assert.equal(outcomes[6].result.hidden, true);
-  assert.equal(outcomes[7].result.hidden, false);
+  assert.equal(outcomes[7].result.hidden, true);
+  assert.equal(outcomes[8].result.hidden, false);
+  assert.equal(outcomes[4].result.height, 24.5);
+  assert.equal(outcomes[9].result.width, 18);
+  assert.equal(outcomes[10].result.affected_range, "A1:B2");
+  assert.equal(outcomes[11].result.affected_range, "C3:D4");
   for (const outcome of outcomes) {
     assert.equal(outcome.mutation.outcome, "applied");
     assert.deepEqual(outcome.mutation.recovery, {
@@ -133,10 +167,14 @@ test("modify_structure maps native row and column actions with recovery unavaila
       "deleteRows",
       "setRowsHidden",
       "setRowsHidden",
+      "setRowHeight",
       "insertColumns",
       "deleteColumns",
       "setColumnsHidden",
       "setColumnsHidden",
+      "setColumnWidth",
+      "autofitRows",
+      "autofitColumns",
     ],
   );
 });
@@ -157,7 +195,16 @@ test("modify_structure rejects invalid geometry and keeps later actions explicit
     (error) => error?.code === "INVALID_ARGUMENTS" && error?.mutationOutcome === "not_applied",
   );
   await assert.rejects(
-    () => handler(command({ action: "autofit_rows", sheet: "Data", range: "A1:A2" })),
+    () =>
+      handler(command({ action: "set_row_height", sheet: "Data", row: 1, count: 1, height: -1 })),
+    (error) => error?.code === "INVALID_ARGUMENTS" && error?.mutationOutcome === "not_applied",
+  );
+  await assert.rejects(
+    () => handler(command({ action: "autofit_rows", sheet: "Data", range: "A:A" })),
+    (error) => error?.code === "INVALID_ARGUMENTS" && error?.mutationOutcome === "not_applied",
+  );
+  await assert.rejects(
+    () => handler(command({ action: "freeze_panes", sheet: "Data", range: "A1:A2" })),
     (error) => error?.code === "API_NOT_SUPPORTED" && error?.mutationOutcome === "not_applied",
   );
   assert.deepEqual(fake.calls, []);

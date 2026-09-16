@@ -316,6 +316,20 @@ function fakeStructure({ missing = false } = {}) {
               state.operations.push({ kind: "range", address });
               return {
                 address: `${name}!${address}`,
+                format: {
+                  set rowHeight(value) {
+                    state.operations.push({ kind: "row-height", address, value });
+                  },
+                  set columnWidth(value) {
+                    state.operations.push({ kind: "column-width", address, value });
+                  },
+                  autofitRows() {
+                    state.operations.push({ kind: "autofit-rows", address });
+                  },
+                  autofitColumns() {
+                    state.operations.push({ kind: "autofit-columns", address });
+                  },
+                },
                 load(properties) {
                   state.operations.push({ kind: "load-range", properties });
                 },
@@ -434,4 +448,47 @@ test("structure adapter hides and unhides whole native row and column ranges", a
       { kind: "column-hidden", address: "C:D", value: false },
     ],
   );
+});
+
+test("structure adapter sets whole-axis sizes and autofits an explicit bounded range", async () => {
+  const excel = fakeStructure();
+  const adapter = new OfficeStructureAdapter(excel.run);
+  assert.equal(
+    (await adapter.setRowHeight({ sheet: "Data", row: 2, count: 3 }, 24.5)).address,
+    "2:4",
+  );
+  assert.equal(
+    (await adapter.setColumnWidth({ sheet: "Data", column: "B", count: 2 }, 18)).address,
+    "B:C",
+  );
+  assert.equal((await adapter.autofitRows({ sheet: "Data", range: "b2:a1" })).address, "A1:B2");
+  assert.equal(
+    (await adapter.autofitColumns({ sheet: "Data", range: "$C$3:$D$4" })).address,
+    "C3:D4",
+  );
+  assert.deepEqual(
+    excel.state.operations.filter(
+      ({ kind }) => kind === "row-height" || kind === "column-width" || kind.startsWith("autofit-"),
+    ),
+    [
+      { kind: "row-height", address: "2:4", value: 24.5 },
+      { kind: "column-width", address: "B:C", value: 18 },
+      { kind: "autofit-rows", address: "A1:B2" },
+      { kind: "autofit-columns", address: "C3:D4" },
+    ],
+  );
+});
+
+test("structure sizing rejects invalid dimensions and autofit ranges before Excel.run", async () => {
+  const excel = fakeStructure();
+  const adapter = new OfficeStructureAdapter(excel.run);
+  for (const invoke of [
+    () => adapter.setRowHeight({ sheet: "Data", row: 1, count: 1 }, -1),
+    () => adapter.setColumnWidth({ sheet: "Data", column: "A", count: 1 }, Number.NaN),
+    () => adapter.autofitRows({ sheet: "Data", range: "A:A" }),
+    () => adapter.autofitColumns({ sheet: "Data", range: "Other!A1" }),
+  ]) {
+    await assert.rejects(invoke);
+  }
+  assert.equal(excel.state.runs, 0);
 });

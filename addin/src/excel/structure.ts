@@ -13,6 +13,7 @@ import {
   columnNumberToLabel,
   excelMaxColumns,
   excelMaxRows,
+  parseRangeAddress,
 } from "./a1";
 import { ExcelAdapterInputError, ExcelSheetNotFoundError } from "./errors";
 
@@ -28,6 +29,11 @@ export interface ColumnStructureInput {
   readonly sheet: string;
   readonly column: string;
   readonly count: number;
+}
+
+export interface RangeStructureInput {
+  readonly sheet: string;
+  readonly range: string;
 }
 
 export interface RowStructureResult {
@@ -48,6 +54,13 @@ export interface ColumnStructureResult {
   readonly count: number;
 }
 
+export interface RangeStructureResult {
+  readonly workbook: string;
+  readonly sheet: string;
+  readonly sheetId: string;
+  readonly address: string;
+}
+
 export interface RowStructurePlan {
   readonly sheet: string;
   readonly row: number;
@@ -66,9 +79,13 @@ export interface StructureAdapter {
   insertRows(input: RowStructureInput): Promise<RowStructureResult>;
   deleteRows(input: RowStructureInput): Promise<RowStructureResult>;
   setRowsHidden(input: RowStructureInput, hidden: boolean): Promise<RowStructureResult>;
+  setRowHeight(input: RowStructureInput, height: number): Promise<RowStructureResult>;
   insertColumns(input: ColumnStructureInput): Promise<ColumnStructureResult>;
   deleteColumns(input: ColumnStructureInput): Promise<ColumnStructureResult>;
   setColumnsHidden(input: ColumnStructureInput, hidden: boolean): Promise<ColumnStructureResult>;
+  setColumnWidth(input: ColumnStructureInput, width: number): Promise<ColumnStructureResult>;
+  autofitRows(input: RangeStructureInput): Promise<RangeStructureResult>;
+  autofitColumns(input: RangeStructureInput): Promise<RangeStructureResult>;
 }
 
 export class OfficeStructureAdapter implements StructureAdapter {
@@ -90,6 +107,10 @@ export class OfficeStructureAdapter implements StructureAdapter {
     return this.#setRowsHidden(prepareRows(input), hidden);
   }
 
+  async setRowHeight(input: RowStructureInput, height: number): Promise<RowStructureResult> {
+    return this.#setRowHeight(prepareRows(input), nonNegativeNumber(height, "height"));
+  }
+
   async insertColumns(input: ColumnStructureInput): Promise<ColumnStructureResult> {
     return this.#modifyColumns(prepareColumns(input), "insert");
   }
@@ -103,6 +124,18 @@ export class OfficeStructureAdapter implements StructureAdapter {
     hidden: boolean,
   ): Promise<ColumnStructureResult> {
     return this.#setColumnsHidden(prepareColumns(input), hidden);
+  }
+
+  async setColumnWidth(input: ColumnStructureInput, width: number): Promise<ColumnStructureResult> {
+    return this.#setColumnWidth(prepareColumns(input), nonNegativeNumber(width, "width"));
+  }
+
+  async autofitRows(input: RangeStructureInput): Promise<RangeStructureResult> {
+    return this.#autofitRange(prepareRange(input), "rows");
+  }
+
+  async autofitColumns(input: RangeStructureInput): Promise<RangeStructureResult> {
+    return this.#autofitRange(prepareRange(input), "columns");
   }
 
   async #modifyRows(
@@ -205,6 +238,66 @@ export class OfficeStructureAdapter implements StructureAdapter {
       return columnResult(workbook, sheet, range, plan);
     });
   }
+
+  async #setRowHeight(plan: RowStructurePlan, height: number): Promise<RowStructureResult> {
+    return this.#run(async (context) => {
+      const workbook = context.workbook;
+      const sheet = workbook.worksheets.getItemOrNullObject(plan.sheet);
+      workbook.load("name");
+      sheet.load("id,name,isNullObject");
+      await context.sync();
+      if (sheet.isNullObject) throw new ExcelSheetNotFoundError(plan.sheet);
+
+      const range = sheet.getRange(plan.address);
+      range.load("address");
+      range.format.rowHeight = height;
+      await context.sync();
+      return rowResult(workbook, sheet, range, plan);
+    });
+  }
+
+  async #setColumnWidth(plan: ColumnStructurePlan, width: number): Promise<ColumnStructureResult> {
+    return this.#run(async (context) => {
+      const workbook = context.workbook;
+      const sheet = workbook.worksheets.getItemOrNullObject(plan.sheet);
+      workbook.load("name");
+      sheet.load("id,name,isNullObject");
+      await context.sync();
+      if (sheet.isNullObject) throw new ExcelSheetNotFoundError(plan.sheet);
+
+      const range = sheet.getRange(plan.address);
+      range.load("address");
+      range.format.columnWidth = width;
+      await context.sync();
+      return columnResult(workbook, sheet, range, plan);
+    });
+  }
+
+  async #autofitRange(
+    plan: RangeStructureInput,
+    axis: "rows" | "columns",
+  ): Promise<RangeStructureResult> {
+    return this.#run(async (context) => {
+      const workbook = context.workbook;
+      const sheet = workbook.worksheets.getItemOrNullObject(plan.sheet);
+      workbook.load("name");
+      sheet.load("id,name,isNullObject");
+      await context.sync();
+      if (sheet.isNullObject) throw new ExcelSheetNotFoundError(plan.sheet);
+
+      const range = sheet.getRange(plan.range);
+      range.load("address");
+      if (axis === "rows") range.format.autofitRows();
+      else range.format.autofitColumns();
+      await context.sync();
+      return {
+        workbook: workbook.name,
+        sheet: sheet.name,
+        sheetId: sheet.id,
+        address: localAddress(range.address),
+      };
+    });
+  }
 }
 
 export function prepareRows(input: RowStructureInput): RowStructurePlan {
@@ -242,6 +335,14 @@ export function prepareColumns(input: ColumnStructureInput): ColumnStructurePlan
   return { sheet, column, count, address: `${column}:${end}` };
 }
 
+export function prepareRange(input: RangeStructureInput): RangeStructureInput {
+  const sheet = requiredSheetName(input.sheet);
+  if (typeof input.range !== "string" || input.range.length === 0) {
+    throw new ExcelAdapterInputError("range must be a non-empty A1 range");
+  }
+  return { sheet, range: parseRangeAddress(input.range).address };
+}
+
 function requiredSheetName(value: unknown): string {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new ExcelAdapterInputError("sheet must be a non-empty name");
@@ -252,6 +353,13 @@ function requiredSheetName(value: unknown): string {
 function positiveInteger(value: unknown, path: string): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
     throw new ExcelAdapterInputError(`${path} must be a positive integer`);
+  }
+  return value;
+}
+
+function nonNegativeNumber(value: unknown, path: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new ExcelAdapterInputError(`${path} must be a non-negative finite number`);
   }
   return value;
 }

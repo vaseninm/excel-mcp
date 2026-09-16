@@ -26,7 +26,9 @@ import type { SheetAdapter } from "./sheets";
 import {
   type ColumnStructureInput,
   prepareColumns,
+  prepareRange,
   prepareRows,
+  type RangeStructureInput,
   type RowStructureInput,
   type StructureAdapter,
 } from "./structure";
@@ -491,27 +493,38 @@ export function createModifyStructureHandler(adapter: StructureAdapter): Command
     const action = modifyStructureAction(args.action);
     const sheet = requiredString(args.sheet, "sheet");
     const isRowAction = action.endsWith("_rows");
+    const isAutofit = action === "autofit_rows" || action === "autofit_columns";
     const isDelete = action === "delete_rows" || action === "delete_columns";
 
-    let input: RowStructureInput | ColumnStructureInput;
+    let input: RowStructureInput | ColumnStructureInput | RangeStructureInput;
     let affectedRange: string;
     try {
-      if (isRowAction) {
+      if (isAutofit) {
+        const rangeInput: RangeStructureInput = {
+          sheet,
+          range: requiredString(args.range, "range"),
+        };
+        const prepared = prepareRange(rangeInput);
+        input = prepared;
+        affectedRange = prepared.range;
+      } else if (isRowAction || action === "set_row_height") {
         const rowInput: RowStructureInput = {
           sheet,
           row: positiveIntegerArgument(args.row, "row"),
           count: positiveIntegerArgument(args.count, "count"),
         };
-        input = rowInput;
-        affectedRange = prepareRows(rowInput).address;
+        const prepared = prepareRows(rowInput);
+        input = prepared;
+        affectedRange = prepared.address;
       } else {
         const columnInput: ColumnStructureInput = {
           sheet,
           column: requiredString(args.column, "column"),
           count: positiveIntegerArgument(args.count, "count"),
         };
-        input = columnInput;
-        affectedRange = prepareColumns(columnInput).address;
+        const prepared = prepareColumns(columnInput);
+        input = prepared;
+        affectedRange = prepared.address;
       }
     } catch (error) {
       if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
@@ -538,36 +551,55 @@ export function createModifyStructureHandler(adapter: StructureAdapter): Command
     }
 
     try {
-      if (isRowAction) {
+      if (isAutofit) {
+        const rangeInput = input as RangeStructureInput;
+        const result =
+          action === "autofit_rows"
+            ? await adapter.autofitRows(rangeInput)
+            : await adapter.autofitColumns(rangeInput);
+        return appliedStructureResult(action, result, {
+          axis: action === "autofit_rows" ? "rows" : "columns",
+        });
+      }
+      if (isRowAction || action === "set_row_height") {
         const rowInput = input as RowStructureInput;
         const result =
-          action === "insert_rows"
-            ? await adapter.insertRows(rowInput)
-            : action === "delete_rows"
-              ? await adapter.deleteRows(rowInput)
-              : await adapter.setRowsHidden(rowInput, action === "hide_rows");
+          action === "set_row_height"
+            ? await adapter.setRowHeight(rowInput, nonNegativeNumberArgument(args.height, "height"))
+            : action === "insert_rows"
+              ? await adapter.insertRows(rowInput)
+              : action === "delete_rows"
+                ? await adapter.deleteRows(rowInput)
+                : await adapter.setRowsHidden(rowInput, action === "hide_rows");
         return appliedStructureResult(action, result, {
           row: result.row,
           count: result.count,
           ...(action === "hide_rows" || action === "unhide_rows"
             ? { hidden: action === "hide_rows" }
             : {}),
+          ...(action === "set_row_height" ? { height: args.height } : {}),
         });
       }
 
       const columnInput = input as ColumnStructureInput;
       const result =
-        action === "insert_columns"
-          ? await adapter.insertColumns(columnInput)
-          : action === "delete_columns"
-            ? await adapter.deleteColumns(columnInput)
-            : await adapter.setColumnsHidden(columnInput, action === "hide_columns");
+        action === "set_column_width"
+          ? await adapter.setColumnWidth(
+              columnInput,
+              nonNegativeNumberArgument(args.width, "width"),
+            )
+          : action === "insert_columns"
+            ? await adapter.insertColumns(columnInput)
+            : action === "delete_columns"
+              ? await adapter.deleteColumns(columnInput)
+              : await adapter.setColumnsHidden(columnInput, action === "hide_columns");
       return appliedStructureResult(action, result, {
         column: result.column,
         count: result.count,
         ...(action === "hide_columns" || action === "unhide_columns"
           ? { hidden: action === "hide_columns" }
           : {}),
+        ...(action === "set_column_width" ? { width: args.width } : {}),
       });
     } catch (error) {
       if (error instanceof ExcelSheetNotFoundError) {
@@ -586,10 +618,14 @@ type ImplementedStructureAction =
   | "delete_rows"
   | "hide_rows"
   | "unhide_rows"
+  | "set_row_height"
   | "insert_columns"
   | "delete_columns"
   | "hide_columns"
-  | "unhide_columns";
+  | "unhide_columns"
+  | "set_column_width"
+  | "autofit_rows"
+  | "autofit_columns";
 
 function modifyStructureAction(value: unknown): ImplementedStructureAction {
   if (
@@ -597,18 +633,18 @@ function modifyStructureAction(value: unknown): ImplementedStructureAction {
     value === "delete_rows" ||
     value === "hide_rows" ||
     value === "unhide_rows" ||
+    value === "set_row_height" ||
     value === "insert_columns" ||
     value === "delete_columns" ||
     value === "hide_columns" ||
-    value === "unhide_columns"
+    value === "unhide_columns" ||
+    value === "set_column_width" ||
+    value === "autofit_rows" ||
+    value === "autofit_columns"
   ) {
     return value;
   }
   if (
-    value === "set_row_height" ||
-    value === "set_column_width" ||
-    value === "autofit_rows" ||
-    value === "autofit_columns" ||
     value === "freeze_panes" ||
     value === "unfreeze_panes" ||
     value === "merge" ||
@@ -657,6 +693,8 @@ function structureActionPastTense(action: ImplementedStructureAction): string {
       return "Hid rows";
     case "unhide_rows":
       return "Unhid rows";
+    case "set_row_height":
+      return "Set row height for";
     case "insert_columns":
       return "Inserted columns";
     case "delete_columns":
@@ -665,12 +703,25 @@ function structureActionPastTense(action: ImplementedStructureAction): string {
       return "Hid columns";
     case "unhide_columns":
       return "Unhid columns";
+    case "set_column_width":
+      return "Set column width for";
+    case "autofit_rows":
+      return "Autofitted rows in";
+    case "autofit_columns":
+      return "Autofitted columns in";
   }
 }
 
 function positiveIntegerArgument(value: unknown, name: string): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
     throw notApplied("INVALID_ARGUMENTS", `${name} must be a positive integer`);
+  }
+  return value;
+}
+
+function nonNegativeNumberArgument(value: unknown, name: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw notApplied("INVALID_ARGUMENTS", `${name} must be a non-negative finite number`);
   }
   return value;
 }
