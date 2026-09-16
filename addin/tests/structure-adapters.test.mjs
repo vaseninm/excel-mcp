@@ -325,6 +325,12 @@ function fakeStructure({ missing = false } = {}) {
                 delete(direction) {
                   state.operations.push({ kind: "delete", address, direction });
                 },
+                set rowHidden(value) {
+                  state.operations.push({ kind: "row-hidden", address, value });
+                },
+                set columnHidden(value) {
+                  state.operations.push({ kind: "column-hidden", address, value });
+                },
               };
             },
           };
@@ -397,5 +403,35 @@ test("structure adapter validates grid bounds before Excel.run and reports missi
   assert.equal(
     missing.state.operations.some(({ kind }) => kind === "insert"),
     false,
+  );
+});
+
+test("structure adapter hides and unhides whole native row and column ranges", async () => {
+  const excel = fakeStructure();
+  const adapter = new OfficeStructureAdapter(excel.run);
+  assert.equal(
+    (await adapter.setRowsHidden({ sheet: "Data", row: 5, count: 2 }, true)).address,
+    "5:6",
+  );
+  assert.equal(
+    (await adapter.setRowsHidden({ sheet: "Data", row: 5, count: 2 }, false)).address,
+    "5:6",
+  );
+  assert.equal(
+    (await adapter.setColumnsHidden({ sheet: "Data", column: "C", count: 2 }, true)).address,
+    "C:D",
+  );
+  assert.equal(
+    (await adapter.setColumnsHidden({ sheet: "Data", column: "C", count: 2 }, false)).address,
+    "C:D",
+  );
+  assert.deepEqual(
+    excel.state.operations.filter(({ kind }) => kind.endsWith("-hidden")),
+    [
+      { kind: "row-hidden", address: "5:6", value: true },
+      { kind: "row-hidden", address: "5:6", value: false },
+      { kind: "column-hidden", address: "C:D", value: true },
+      { kind: "column-hidden", address: "C:D", value: false },
+    ],
   );
 });

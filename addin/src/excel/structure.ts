@@ -48,21 +48,30 @@ export interface ColumnStructureResult {
   readonly count: number;
 }
 
-interface RowPlan {
+export interface RowStructurePlan {
   readonly sheet: string;
   readonly row: number;
   readonly count: number;
   readonly address: string;
 }
 
-interface ColumnPlan {
+export interface ColumnStructurePlan {
   readonly sheet: string;
   readonly column: string;
   readonly count: number;
   readonly address: string;
 }
 
-export class OfficeStructureAdapter {
+export interface StructureAdapter {
+  insertRows(input: RowStructureInput): Promise<RowStructureResult>;
+  deleteRows(input: RowStructureInput): Promise<RowStructureResult>;
+  setRowsHidden(input: RowStructureInput, hidden: boolean): Promise<RowStructureResult>;
+  insertColumns(input: ColumnStructureInput): Promise<ColumnStructureResult>;
+  deleteColumns(input: ColumnStructureInput): Promise<ColumnStructureResult>;
+  setColumnsHidden(input: ColumnStructureInput, hidden: boolean): Promise<ColumnStructureResult>;
+}
+
+export class OfficeStructureAdapter implements StructureAdapter {
   readonly #run: ExcelBatchRunner;
 
   constructor(run?: ExcelBatchRunner) {
@@ -77,6 +86,10 @@ export class OfficeStructureAdapter {
     return this.#modifyRows(prepareRows(input), "delete");
   }
 
+  async setRowsHidden(input: RowStructureInput, hidden: boolean): Promise<RowStructureResult> {
+    return this.#setRowsHidden(prepareRows(input), hidden);
+  }
+
   async insertColumns(input: ColumnStructureInput): Promise<ColumnStructureResult> {
     return this.#modifyColumns(prepareColumns(input), "insert");
   }
@@ -85,7 +98,17 @@ export class OfficeStructureAdapter {
     return this.#modifyColumns(prepareColumns(input), "delete");
   }
 
-  async #modifyRows(plan: RowPlan, operation: "insert" | "delete"): Promise<RowStructureResult> {
+  async setColumnsHidden(
+    input: ColumnStructureInput,
+    hidden: boolean,
+  ): Promise<ColumnStructureResult> {
+    return this.#setColumnsHidden(prepareColumns(input), hidden);
+  }
+
+  async #modifyRows(
+    plan: RowStructurePlan,
+    operation: "insert" | "delete",
+  ): Promise<RowStructureResult> {
     return this.#run(async (context) => {
       const workbook = context.workbook;
       const sheet = workbook.worksheets.getItemOrNullObject(plan.sheet);
@@ -115,7 +138,7 @@ export class OfficeStructureAdapter {
   }
 
   async #modifyColumns(
-    plan: ColumnPlan,
+    plan: ColumnStructurePlan,
     operation: "insert" | "delete",
   ): Promise<ColumnStructureResult> {
     return this.#run(async (context) => {
@@ -145,9 +168,46 @@ export class OfficeStructureAdapter {
       };
     });
   }
+
+  async #setRowsHidden(plan: RowStructurePlan, hidden: boolean): Promise<RowStructureResult> {
+    return this.#run(async (context) => {
+      const workbook = context.workbook;
+      const sheet = workbook.worksheets.getItemOrNullObject(plan.sheet);
+      workbook.load("name");
+      sheet.load("id,name,isNullObject");
+      await context.sync();
+      if (sheet.isNullObject) throw new ExcelSheetNotFoundError(plan.sheet);
+
+      const range = sheet.getRange(plan.address);
+      range.load("address");
+      range.rowHidden = hidden;
+      await context.sync();
+      return rowResult(workbook, sheet, range, plan);
+    });
+  }
+
+  async #setColumnsHidden(
+    plan: ColumnStructurePlan,
+    hidden: boolean,
+  ): Promise<ColumnStructureResult> {
+    return this.#run(async (context) => {
+      const workbook = context.workbook;
+      const sheet = workbook.worksheets.getItemOrNullObject(plan.sheet);
+      workbook.load("name");
+      sheet.load("id,name,isNullObject");
+      await context.sync();
+      if (sheet.isNullObject) throw new ExcelSheetNotFoundError(plan.sheet);
+
+      const range = sheet.getRange(plan.address);
+      range.load("address");
+      range.columnHidden = hidden;
+      await context.sync();
+      return columnResult(workbook, sheet, range, plan);
+    });
+  }
 }
 
-function prepareRows(input: RowStructureInput): RowPlan {
+export function prepareRows(input: RowStructureInput): RowStructurePlan {
   const sheet = requiredSheetName(input.sheet);
   const row = positiveInteger(input.row, "row");
   const count = positiveInteger(input.count, "count");
@@ -158,7 +218,7 @@ function prepareRows(input: RowStructureInput): RowPlan {
   return { sheet, row, count, address: `${row}:${endRow}` };
 }
 
-function prepareColumns(input: ColumnStructureInput): ColumnPlan {
+export function prepareColumns(input: ColumnStructureInput): ColumnStructurePlan {
   const sheet = requiredSheetName(input.sheet);
   if (typeof input.column !== "string" || input.column.trim().length === 0) {
     throw new ExcelAdapterInputError("column must be an Excel column label");
@@ -199,4 +259,36 @@ function positiveInteger(value: unknown, path: string): number {
 function localAddress(address: string): string {
   const separator = address.lastIndexOf("!");
   return separator < 0 ? address : address.slice(separator + 1);
+}
+
+function rowResult(
+  workbook: Excel.Workbook,
+  sheet: Excel.Worksheet,
+  range: Excel.Range,
+  plan: RowStructurePlan,
+): RowStructureResult {
+  return {
+    workbook: workbook.name,
+    sheet: sheet.name,
+    sheetId: sheet.id,
+    address: localAddress(range.address),
+    row: plan.row,
+    count: plan.count,
+  };
+}
+
+function columnResult(
+  workbook: Excel.Workbook,
+  sheet: Excel.Worksheet,
+  range: Excel.Range,
+  plan: ColumnStructurePlan,
+): ColumnStructureResult {
+  return {
+    workbook: workbook.name,
+    sheet: sheet.name,
+    sheetId: sheet.id,
+    address: localAddress(range.address),
+    column: plan.column,
+    count: plan.count,
+  };
 }

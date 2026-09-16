@@ -52,9 +52,9 @@ Go-модели `internal/relay` и `internal/sessions` написаны зан�
 | Исходный путь и ревизия | Путь в нашем проекте | Что сохранено и изменено |
 | --- | --- | --- |
 | `addin/src/taskpane/services/OfficeService.ts` из `henrysouchien/excel-mcp` `6c912246232e80c282ab4f3d4fc5b27e9901dbe5` | `addin/src/excel/sheets.ts` | По отдельности адаптированы native create, rename, delete и activate worksheet: null-object lookup, проверка конфликта имени, same-name no-op, запрет удаления последнего листа и used-range metadata. Добавлены typed results, stable sheet id, workbook identity и dependency-injected `Excel.run`. |
-| тот же источник | `addin/src/excel/structure.ts` | По отдельности адаптированы native insert/delete rows и columns с направлениями `Down`/`Up`/`Right`/`Left`. Добавлены явный target sheet, null-object lookup, строгая проверка integer/count и границ сетки Excel до `Excel.run`. |
+| тот же источник | `addin/src/excel/structure.ts` | По отдельности адаптированы native insert/delete rows и columns с направлениями `Down`/`Up`/`Right`/`Left`; hide/unhide добавлены через native whole-range `rowHidden`/`columnHidden`. Добавлены явный target sheet, null-object lookup, строгая проверка integer/count и границ сетки Excel до `Excel.run`. |
 
-Донорские unsigned restore tokens, backup-copy orchestration и preview из этих методов не переносились: destructive preview, подписанный recovery contract и snapshot lifecycle реализуются отдельно по разделу 10 OpenSpec. `addin/tests/structure-adapters.test.mjs` фиксирует наблюдаемое поведение перенесённых примитивов; публичные `modify_sheet` и `modify_structure` handlers на этом этапе не регистрируются.
+Донорские unsigned restore tokens, backup-copy orchestration и preview из этих методов не переносились: destructive preview, подписанный recovery contract и snapshot lifecycle реализуются отдельно по разделу 10 OpenSpec. `addin/tests/structure-adapters.test.mjs` фиксирует наблюдаемое поведение перенесённых примитивов. Публичные `modify_sheet` и базовые row/column actions `modify_structure` используют эти adapters; delete до раздела 10 честно сообщает `restore_supported: false`.
 
 ## Планируемое переиспользование — ещё не перенесено
 

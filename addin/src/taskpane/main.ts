@@ -11,6 +11,7 @@ import { AddinTransport, type TransportStatus, type WorkbookIdentity } from "../
 import {
   createCopyRangeIntegrationHandler,
   createModifySheetHandler,
+  createModifyStructureHandler,
   createReadHandlers,
   createRecalculateHandler,
   createRestoreOperationHandler,
@@ -24,6 +25,7 @@ import {
   SetRangeRecoveryCoordinator,
 } from "../excel/rollback";
 import { OfficeSheetAdapter } from "../excel/sheets";
+import { OfficeStructureAdapter } from "../excel/structure";
 import { PairingController, type PairingState, type PairingView } from "./pairing-controller";
 
 function required<T extends Element>(id: string): T {
@@ -79,12 +81,14 @@ function mount(): void {
     }
     const adapter = new OfficeWorkbookAdapter();
     const sheetAdapter = new OfficeSheetAdapter();
+    const structureAdapter = new OfficeStructureAdapter();
     const recoveryStore = new OfficeRecoveryStore();
     const recovery = new SetRangeRecoveryCoordinator({ store: recoveryStore, client });
     const restorer = new HostVerifiedSetRangeRestorer({ store: recoveryStore, client });
     const handlers = {
       ...createReadHandlers(adapter, client),
       modify_sheet: createModifySheetHandler(sheetAdapter),
+      modify_structure: createModifyStructureHandler(structureAdapter),
       recalculate: createRecalculateHandler(adapter),
       set_range: createSetRangeHandler(adapter, recovery),
       restore_operation: createRestoreOperationHandler(restorer),

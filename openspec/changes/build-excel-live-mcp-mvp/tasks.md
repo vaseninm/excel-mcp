@@ -95,7 +95,7 @@
 
 - [x] 9.1 Перенести нужные MIT OfficeService sheet/row/column operations в модульные adapters с characterization tests.
 - [x] 9.2 Реализовать `modify_sheet` actions create, rename, delete, activate, hide и unhide с null-object checks.
-- [ ] 9.3 Реализовать insert/delete/hide/unhide rows и columns через native Excel structural operations.
+- [x] 9.3 Реализовать insert/delete/hide/unhide rows и columns через native Excel structural operations.
 - [ ] 9.4 Реализовать set row height, set column width и autofit rows/columns.
 - [ ] 9.5 Реализовать freeze/unfreeze panes и merge/unmerge.
 - [ ] 9.6 Добавить Mac integration tests обновления formula references при insert/delete и явных `SHEET_NOT_FOUND`/`RANGE_INVALID` errors.

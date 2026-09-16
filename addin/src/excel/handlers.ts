@@ -23,6 +23,13 @@ import {
 } from "./range-pagination";
 import { RestoreConflictError, type SetRangeRecovery, type SetRangeRestorer } from "./rollback";
 import type { SheetAdapter } from "./sheets";
+import {
+  type ColumnStructureInput,
+  prepareColumns,
+  prepareRows,
+  type RowStructureInput,
+  type StructureAdapter,
+} from "./structure";
 import type {
   CopyRangeInput,
   FormulaMatrix,
@@ -475,6 +482,195 @@ function optionalBoolean(value: unknown, name: string): boolean | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "boolean") {
     throw notApplied("INVALID_ARGUMENTS", `${name} must be a boolean`);
+  }
+  return value;
+}
+
+export function createModifyStructureHandler(adapter: StructureAdapter): CommandHandler {
+  return async ({ args, operationId, session }) => {
+    const action = modifyStructureAction(args.action);
+    const sheet = requiredString(args.sheet, "sheet");
+    const isRowAction = action.endsWith("_rows");
+    const isDelete = action === "delete_rows" || action === "delete_columns";
+
+    let input: RowStructureInput | ColumnStructureInput;
+    let affectedRange: string;
+    try {
+      if (isRowAction) {
+        const rowInput: RowStructureInput = {
+          sheet,
+          row: positiveIntegerArgument(args.row, "row"),
+          count: positiveIntegerArgument(args.count, "count"),
+        };
+        input = rowInput;
+        affectedRange = prepareRows(rowInput).address;
+      } else {
+        const columnInput: ColumnStructureInput = {
+          sheet,
+          column: requiredString(args.column, "column"),
+          count: positiveIntegerArgument(args.count, "count"),
+        };
+        input = columnInput;
+        affectedRange = prepareColumns(columnInput).address;
+      }
+    } catch (error) {
+      if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
+        throw notApplied("INVALID_ARGUMENTS", error.message);
+      }
+      throw error;
+    }
+
+    if (isDelete && args.force !== true) {
+      return {
+        result: {
+          requires_confirmation: true,
+          session,
+          scope: "range",
+          sheet,
+          affected_range: affectedRange,
+          summary: `${action === "delete_rows" ? "Delete rows" : "Delete columns"} ${affectedRange} on '${sheet}'`,
+          restore_supported: false,
+        },
+      };
+    }
+    if (!operationId) {
+      throw notApplied("INVALID_ARGUMENTS", "modify_structure execution requires an operation id");
+    }
+
+    try {
+      if (isRowAction) {
+        const rowInput = input as RowStructureInput;
+        const result =
+          action === "insert_rows"
+            ? await adapter.insertRows(rowInput)
+            : action === "delete_rows"
+              ? await adapter.deleteRows(rowInput)
+              : await adapter.setRowsHidden(rowInput, action === "hide_rows");
+        return appliedStructureResult(action, result, {
+          row: result.row,
+          count: result.count,
+          ...(action === "hide_rows" || action === "unhide_rows"
+            ? { hidden: action === "hide_rows" }
+            : {}),
+        });
+      }
+
+      const columnInput = input as ColumnStructureInput;
+      const result =
+        action === "insert_columns"
+          ? await adapter.insertColumns(columnInput)
+          : action === "delete_columns"
+            ? await adapter.deleteColumns(columnInput)
+            : await adapter.setColumnsHidden(columnInput, action === "hide_columns");
+      return appliedStructureResult(action, result, {
+        column: result.column,
+        count: result.count,
+        ...(action === "hide_columns" || action === "unhide_columns"
+          ? { hidden: action === "hide_columns" }
+          : {}),
+      });
+    } catch (error) {
+      if (error instanceof ExcelSheetNotFoundError) {
+        throw notApplied(error.code, error.message);
+      }
+      if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
+        throw notApplied("INVALID_ARGUMENTS", error.message);
+      }
+      throw error;
+    }
+  };
+}
+
+type ImplementedStructureAction =
+  | "insert_rows"
+  | "delete_rows"
+  | "hide_rows"
+  | "unhide_rows"
+  | "insert_columns"
+  | "delete_columns"
+  | "hide_columns"
+  | "unhide_columns";
+
+function modifyStructureAction(value: unknown): ImplementedStructureAction {
+  if (
+    value === "insert_rows" ||
+    value === "delete_rows" ||
+    value === "hide_rows" ||
+    value === "unhide_rows" ||
+    value === "insert_columns" ||
+    value === "delete_columns" ||
+    value === "hide_columns" ||
+    value === "unhide_columns"
+  ) {
+    return value;
+  }
+  if (
+    value === "set_row_height" ||
+    value === "set_column_width" ||
+    value === "autofit_rows" ||
+    value === "autofit_columns" ||
+    value === "freeze_panes" ||
+    value === "unfreeze_panes" ||
+    value === "merge" ||
+    value === "unmerge"
+  ) {
+    throw notApplied("API_NOT_SUPPORTED", `${String(value)} is not implemented yet`);
+  }
+  throw notApplied("INVALID_ARGUMENTS", "modify_structure action is not supported");
+}
+
+function appliedStructureResult(
+  action: ImplementedStructureAction,
+  result: {
+    readonly workbook: string;
+    readonly sheet: string;
+    readonly sheetId: string;
+    readonly address: string;
+  },
+  details: Record<string, unknown>,
+) {
+  return {
+    result: {
+      success: true,
+      action,
+      workbook: result.workbook,
+      sheet: result.sheet,
+      sheet_id: result.sheetId,
+      affected_range: result.address,
+      ...details,
+      summary: `${structureActionPastTense(action)} ${result.address} on '${result.sheet}'`,
+    },
+    mutation: {
+      outcome: "applied" as const,
+      recovery: { state: "unavailable" as const, reason: "recovery_not_supported" },
+    },
+  };
+}
+
+function structureActionPastTense(action: ImplementedStructureAction): string {
+  switch (action) {
+    case "insert_rows":
+      return "Inserted rows";
+    case "delete_rows":
+      return "Deleted rows";
+    case "hide_rows":
+      return "Hid rows";
+    case "unhide_rows":
+      return "Unhid rows";
+    case "insert_columns":
+      return "Inserted columns";
+    case "delete_columns":
+      return "Deleted columns";
+    case "hide_columns":
+      return "Hid columns";
+    case "unhide_columns":
+      return "Unhid columns";
+  }
+}
+
+function positiveIntegerArgument(value: unknown, name: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw notApplied("INVALID_ARGUMENTS", `${name} must be a positive integer`);
   }
   return value;
 }
