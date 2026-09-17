@@ -19,7 +19,7 @@ import {
   createSetRangeHandler,
 } from "../excel/handlers";
 import { officeWorkbookIdentity } from "../excel/identity";
-import { createUnavailableObjectAdapters } from "../excel/objects";
+import { createOfficeObjectAdapters } from "../excel/office-object-adapters";
 import { OfficeWorkbookAdapter } from "../excel/office-workbook-adapter";
 import {
   HostVerifiedSetRangeRestorer,
@@ -89,7 +89,7 @@ function mount(): void {
     const restorer = new HostVerifiedSetRangeRestorer({ store: recoveryStore, client });
     const handlers = {
       ...createReadHandlers(adapter, client),
-      modify_object: createModifyObjectHandler(createUnavailableObjectAdapters()),
+      modify_object: createModifyObjectHandler(createOfficeObjectAdapters()),
       modify_sheet: createModifySheetHandler(sheetAdapter),
       modify_structure: createModifyStructureHandler(structureAdapter),
       recalculate: createRecalculateHandler(adapter),

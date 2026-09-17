@@ -118,7 +118,7 @@
 ## 11. Объекты Excel
 
 - [x] 11.1 Реализовать `modify_object` dispatcher и adapters для table, chart, pivot table, named range, conditional format и data validation.
-- [ ] 11.2 Реализовать table и named-range create/update/delete/list paths с проверяемыми identifiers.
+- [x] 11.2 Реализовать table и named-range create/update/delete/list paths с проверяемыми identifiers.
 - [ ] 11.3 Реализовать conditional-format и data-validation create/update/delete paths в пределах доступных Office.js APIs.
 - [ ] 11.4 Реализовать chart list/create/delete и update source/type/title/position/size без создания дубликатов.
 - [ ] 11.5 Реализовать PivotTable capability probe и поддерживаемые list/create/inspect/refresh/modify-source paths с `API_NOT_SUPPORTED` fallback.
