@@ -882,6 +882,8 @@ function fakeReadExcel() {
         horizontalAlignment: "Right",
         verticalAlignment: "Center",
         wrapText: null,
+        rowHeight: 19,
+        columnWidth: 73,
         font: {
           name: null,
           size: 11,
@@ -1281,6 +1283,8 @@ test("getRange returns only requested rectangular categories with exact formulas
         horizontalAlignment: "Right",
         verticalAlignment: "Center",
         wrapText: null,
+        rowHeight: 19,
+        columnWidth: 73,
       })),
     ),
   });

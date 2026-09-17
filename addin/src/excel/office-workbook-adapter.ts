@@ -910,12 +910,14 @@ function exactFormulaAreas(range: Excel.Range): Excel.RangeAreas {
 }
 
 function loadRangeFormatting(format: Excel.RangeFormat): void {
-  format.load("horizontalAlignment,verticalAlignment,wrapText");
+  format.load("horizontalAlignment,verticalAlignment,wrapText,rowHeight,columnWidth");
   format.font.load("name,size,bold,italic,underline,color");
   format.fill.load("color");
 }
 
 function readRangeFormatting(format: Excel.RangeFormat): RangeFormatting {
+  const rowHeight = nullableNumber(format.rowHeight);
+  const columnWidth = nullableNumber(format.columnWidth);
   return {
     font: {
       name: nullableString(format.font.name),
@@ -929,6 +931,8 @@ function readRangeFormatting(format: Excel.RangeFormat): RangeFormatting {
     horizontalAlignment: nullableString(format.horizontalAlignment),
     verticalAlignment: nullableString(format.verticalAlignment),
     wrapText: nullableBoolean(format.wrapText),
+    ...(rowHeight === null ? {} : { rowHeight }),
+    ...(columnWidth === null ? {} : { columnWidth }),
   };
 }
 

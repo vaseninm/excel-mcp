@@ -34,3 +34,11 @@ then proves that an external formula still contains `#REF!`. These negative Mac
 results are the gate that keeps `restore_supported: false`; a future recovery
 design must replace the candidate and make the corresponding probe positive
 before that operation kind can advertise automatic restore.
+
+The set-range rollback test uses `A1`, `B10:H10`, `B20`, and `B30` plus one
+temporary source sheet. It verifies exact relative, absolute, mixed, and
+cross-sheet formulas, blank and formula-like text cells, row/column sizing,
+conflict retention, and a fail-closed snapshot-registration error. For the last
+case it deliberately replaces the internal recovery worksheet with an empty
+same-named worksheet, proves that the target cell is unchanged, and removes the
+temporary collision. Run it only in a new disposable workbook.

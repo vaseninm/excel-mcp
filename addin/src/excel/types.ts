@@ -143,6 +143,8 @@ export interface RangeFormatting {
   readonly horizontalAlignment: string | null;
   readonly verticalAlignment: string | null;
   readonly wrapText: boolean | null;
+  readonly rowHeight?: number;
+  readonly columnWidth?: number;
 }
 
 export interface GetRangeInput {
