@@ -1,4 +1,5 @@
 import { A1AddressError, parseRangeAddress } from "./a1";
+import { OfficeChartObjectAdapter } from "./chart-object-adapter";
 import {
   ExcelAdapterCapabilityError,
   ExcelAdapterInputError,
@@ -386,6 +387,7 @@ export function createOfficeObjectAdapters(): ObjectAdapters {
   return {
     ...createUnavailableObjectAdapters(),
     table: new OfficeTableObjectAdapter(),
+    chart: new OfficeChartObjectAdapter(),
     named_range: new OfficeNamedRangeObjectAdapter(),
     conditional_format: new OfficeConditionalFormatObjectAdapter(),
     data_validation: new OfficeDataValidationObjectAdapter(),

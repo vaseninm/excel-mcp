@@ -302,6 +302,9 @@ export type ToolModifyObject = {
   name?: string;
   source_range?: SourceRange;
   range?: Range;
+  /**
+   * Office.js ChartType name. Matching is case-insensitive and ignores spaces, hyphens, and underscores; common aliases include line, column, bar, scatter, and donut.
+   */
   chart_type?: string;
   title?: string;
   left?: number;

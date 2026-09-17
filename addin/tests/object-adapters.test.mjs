@@ -537,16 +537,17 @@ test("named-range adapter rolls back a formula that does not resolve to a range"
   assert.equal(excel.state.names.get("Input").range, "Data!A1:A2");
 });
 
-test("production object registry enables implemented adapters and keeps chart/pivot fail-closed", async () => {
+test("production object registry enables implemented adapters and keeps pivot fail-closed", async () => {
   const adapters = createOfficeObjectAdapters();
   assert.equal(adapters.table.objectType, "table");
+  assert.equal(adapters.chart.objectType, "chart");
   assert.equal(adapters.named_range.objectType, "named_range");
   assert.equal(adapters.conditional_format.objectType, "conditional_format");
   assert.equal(adapters.data_validation.objectType, "data_validation");
   await assert.rejects(
     () =>
-      adapters.chart.execute({
-        objectType: "chart",
+      adapters.pivot_table.execute({
+        objectType: "pivot_table",
         action: "list",
         sheet: "Data",
       }),

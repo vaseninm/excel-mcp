@@ -1923,7 +1923,8 @@
         },
         "chart_type": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Office.js ChartType name. Matching is case-insensitive and ignores spaces, hyphens, and underscores; common aliases include line, column, bar, scatter, and donut."
         },
         "title": {
           "type": "string"
