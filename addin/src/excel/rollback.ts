@@ -23,6 +23,7 @@ import type { PrimitiveCellValue, SetRangeInput } from "./types";
 const recoverySheetName = "_xlmcp_recovery_v1";
 const recoveryMarker = "excel-live-mcp:recovery:v1";
 const chunkLength = 24_000;
+const recoveryColumnCount = 6;
 
 type ExcelBatchRunner = <T>(batch: (context: Excel.RequestContext) => Promise<T>) => Promise<T>;
 type SnapshotPart = "snapshot" | "baseline";
@@ -68,6 +69,19 @@ export interface RestoreResult {
   readonly address: string;
   readonly restored: true;
   readonly cleanupPending?: true;
+}
+
+export interface RecoverySnapshotInventoryItem {
+  readonly snapshotId: string;
+  readonly snapshot: "missing" | "complete" | "incomplete";
+  readonly baseline: "missing" | "complete" | "incomplete";
+  readonly snapshotCreatedAt: string | null;
+  readonly baselineCreatedAt: string | null;
+}
+
+export interface RecoverySnapshotInventory {
+  readonly snapshots: readonly RecoverySnapshotInventoryItem[];
+  readonly corruptRows: number;
 }
 
 export interface PreparedSetRangeRecovery {
@@ -373,10 +387,16 @@ export class HostVerifiedSetRangeRestorer implements SetRangeRestorer {
 export class OfficeRecoveryStore {
   readonly #run: ExcelBatchRunner;
   readonly #supportsApi: () => boolean;
+  readonly #now: () => Date;
 
-  constructor(options?: { readonly run?: ExcelBatchRunner; readonly supportsApi?: () => boolean }) {
+  constructor(options?: {
+    readonly run?: ExcelBatchRunner;
+    readonly supportsApi?: () => boolean;
+    readonly now?: () => Date;
+  }) {
     this.#run = options?.run ?? ((batch) => Excel.run(batch));
     this.#supportsApi = options?.supportsApi ?? supportsRollbackApi;
+    this.#now = options?.now ?? (() => new Date());
   }
 
   async captureAndStore(snapshotId: string, input: SetRangeInput): Promise<SetRangeSnapshot> {
@@ -551,14 +571,22 @@ export class OfficeRecoveryStore {
     snapshot: SetRangeSnapshot,
   ): Promise<void> {
     const chunks = encodeSnapshotChunks(snapshot);
+    const createdAt = recoveryTimestamp(this.#now());
     await this.#run(async (context) => {
       const sheet = await recoverySheet(context);
       const used = sheet.getUsedRangeOrNullObject(true);
       used.load("isNullObject,rowCount");
       await context.sync();
       const startRow = used.isNullObject ? 1 : Math.max(1, used.rowCount);
-      const rows = chunks.map((chunk, index) => [snapshotId, part, index, chunks.length, chunk]);
-      sheet.getRangeByIndexes(startRow, 0, rows.length, 5).values = rows;
+      const rows = chunks.map((chunk, index) => [
+        snapshotId,
+        part,
+        index,
+        chunks.length,
+        chunk,
+        createdAt,
+      ]);
+      sheet.getRangeByIndexes(startRow, 0, rows.length, recoveryColumnCount).values = rows;
       await context.sync();
     });
   }
@@ -615,12 +643,106 @@ export class OfficeRecoveryStore {
       if (used.isNullObject) return;
       for (let row = 1; row < used.values.length; row += 1) {
         if (used.values[row]?.[0] === snapshotId) {
-          sheet.getRangeByIndexes(row, 0, 1, 5).clear("Contents");
+          sheet.getRangeByIndexes(row, 0, 1, recoveryColumnCount).clear("Contents");
         }
       }
       await context.sync();
     });
   }
+
+  /** Read-only metadata for conservative manual recovery/cleanup decisions. */
+  async inspectSnapshots(): Promise<RecoverySnapshotInventory> {
+    return this.#run(async (context) => {
+      const sheet = context.workbook.worksheets.getItemOrNullObject(recoverySheetName);
+      sheet.load("isNullObject");
+      await context.sync();
+      if (sheet.isNullObject) return { snapshots: [], corruptRows: 0 };
+      const used = sheet.getUsedRangeOrNullObject(true);
+      used.load("isNullObject,values");
+      await context.sync();
+      if (used.isNullObject) return { snapshots: [], corruptRows: 0 };
+      return recoverySnapshotInventory(used.values.slice(1));
+    });
+  }
+}
+
+function recoveryTimestamp(value: Date): string {
+  if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
+    throw new Error("Recovery snapshot clock returned an invalid timestamp");
+  }
+  return value.toISOString();
+}
+
+function recoverySnapshotInventory(
+  rows: readonly (readonly unknown[])[],
+): RecoverySnapshotInventory {
+  const grouped = new Map<string, { snapshot: unknown[][]; baseline: unknown[][] }>();
+  let corruptRows = 0;
+  for (const row of rows) {
+    if (row.every((value) => value === "" || value === null || value === undefined)) continue;
+    const snapshotId = row[0];
+    const part = row[1];
+    if (
+      typeof snapshotId !== "string" ||
+      !validSnapshotId(snapshotId) ||
+      (part !== "snapshot" && part !== "baseline")
+    ) {
+      corruptRows += 1;
+      continue;
+    }
+    const entry = grouped.get(snapshotId) ?? { snapshot: [], baseline: [] };
+    entry[part].push([...row]);
+    grouped.set(snapshotId, entry);
+  }
+  const snapshots = [...grouped.entries()]
+    .map(([snapshotId, parts]) => {
+      const snapshot = inspectRecoveryPart(parts.snapshot);
+      const baseline = inspectRecoveryPart(parts.baseline);
+      return {
+        snapshotId,
+        snapshot: snapshot.state,
+        baseline: baseline.state,
+        snapshotCreatedAt: snapshot.createdAt,
+        baselineCreatedAt: baseline.createdAt,
+      } satisfies RecoverySnapshotInventoryItem;
+    })
+    .sort((left, right) => left.snapshotId.localeCompare(right.snapshotId));
+  return { snapshots, corruptRows };
+}
+
+function inspectRecoveryPart(rows: readonly (readonly unknown[])[]): {
+  readonly state: "missing" | "complete" | "incomplete";
+  readonly createdAt: string | null;
+} {
+  if (rows.length === 0) return { state: "missing", createdAt: null };
+  const total = rows[0]?.[3];
+  const indices = rows.map((row) => row[2]);
+  const timestamps = rows
+    .map((row) => row[5])
+    .filter((value) => value !== undefined && value !== "");
+  const legacy = timestamps.length === 0;
+  const timestamp =
+    !legacy &&
+    timestamps.length === rows.length &&
+    timestamps.every((value) => value === timestamps[0])
+      ? parseRecoveryTimestamp(timestamps[0])
+      : null;
+  const complete =
+    Number.isInteger(total) &&
+    (total as number) > 0 &&
+    rows.length === total &&
+    indices.every((index) => Number.isInteger(index)) &&
+    new Set(indices).size === rows.length &&
+    indices.every((_, index) => indices.includes(index)) &&
+    rows.every((row) => row[3] === total && typeof row[4] === "string") &&
+    (legacy || timestamp !== null);
+  return { state: complete ? "complete" : "incomplete", createdAt: timestamp };
+}
+
+function parseRecoveryTimestamp(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString() === value ? value : null;
 }
 
 function restoreResult(snapshotId: string, snapshot: SetRangeSnapshot): RestoreResult {
@@ -1149,9 +1271,13 @@ function localAddress(address: string): string {
 }
 
 function requireSnapshotId(value: string): void {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(value)) {
+  if (!validSnapshotId(value)) {
     throw new ExcelAdapterInputError("snapshot id is invalid");
   }
+}
+
+function validSnapshotId(value: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(value);
 }
 
 function supportsRollbackApi(): boolean {

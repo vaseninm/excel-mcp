@@ -32,3 +32,17 @@ If both relay and Add-in lost the terminal result, `unknown` is permanent eviden
 5. If a corrective or compensating mutation is required, make it an explicit new user-approved action with its own operation id and retain the original unknown record for audit/deduplication.
 
 `OPERATION_NOT_FOUND` is not evidence that Excel was unchanged: local state may be missing or belong to another relay installation. It must not be converted into an automatic retry decision.
+
+## Workbook snapshot retention and manual cleanup
+
+Recovery snapshots live inside the workbook on the namespaced very-hidden worksheet `_xlmcp_recovery_v1`. New snapshot and baseline chunks carry an ISO-8601 UTC creation timestamp. Rows written by older compatible versions have no timestamp and remain readable; their age is reported as unknown rather than guessed.
+
+Workbook snapshots do not inherit the result-cache TTL. Expiring or evicting a result body, restarting the relay, rotating the pairing secret, or merely observing an old timestamp never deletes snapshot rows. A snapshot-only entry may represent a pending or blocked operation rather than abandoned data. An incomplete or malformed entry is retained for inspection for the same reason. Read-only inventory can classify snapshot and baseline parts as `complete`, `missing`, or `incomplete` and count corrupt rows, but it performs no cleanup.
+
+The normal cleanup path is deliberately narrow:
+
+1. `restore_operation` verifies the signed token and baseline, checks for conflicts, applies only the recorded footprint, and reads the workbook state back.
+2. The Add-in records `restored` durably with the relay.
+3. Only then are that snapshot id's rows cleared. If the durable commit fails, the rows remain. If clearing fails after the commit, the restore result reports pending cleanup rather than claiming the workbook restore failed.
+
+For orphaned, legacy, blocked, key-unavailable, or session-detached recovery data, do not delete rows solely because they are old or because the terminal result expired. First make a backup copy of the workbook, stop automated mutations, inspect `get_operation_status` and the affected workbook scope, and decide explicitly whether to restore manually, retain the evidence, or abandon recovery. The current MVP intentionally exposes no bulk snapshot cleanup command. As a last-resort manual cleanup, remove the entire `_xlmcp_recovery_v1` worksheet with Excel developer tooling only after every listed snapshot has been resolved or explicitly abandoned; deleting it irreversibly discards recovery for all listed ids. Never edit or delete individual encoded chunks.

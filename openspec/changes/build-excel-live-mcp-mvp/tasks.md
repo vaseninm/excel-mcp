@@ -106,7 +106,7 @@
 - [x] 10.2 Расширить token/recovery contract раннего slice на все поддерживаемые operation kinds: key id из отдельного keyring, snapshot digest, signed footprint/baseline и независимые readiness checks.
 - [x] 10.3 Расширить инертный snapshot раннего slice на полное поддерживаемое formatting и размеры строк/колонок без copy-all формул в A1.
 - [x] 10.4 Расширить `restore_operation` на полный `set_range` footprint, восстанавливая только затронутые свойства и удаляя snapshot после проверки успешного restore.
-- [ ] 10.5 Добавить cleanup/recovery правила для orphaned/expired snapshot sheets без автоматического удаления потенциально нужных данных.
+- [x] 10.5 Добавить cleanup/recovery правила для orphaned/expired snapshot sheets без автоматического удаления потенциально нужных данных.
 - [ ] 10.6 По отдельности доказать Mac integration tests для rollback delete sheet/rows/columns и включать `restore_supported: true` только для прошедших operation kinds.
 - [ ] 10.7 Проверить, что каждый preview/write response содержит affected scope, summary и честный restore capability/token contract.
 - [ ] 10.8 Реализовать snapshot validation до write, прерывание при сбое снимка, detection неподдерживаемых spill/array/merged/value states и подтверждение записи без rollback.

@@ -310,3 +310,11 @@
 - Range-level `top/bottom/left/right/inside` borders переводятся при snapshot в физические per-cell edges. В частности, `inside_vertical` хранится как `left` у не-первого столбца, а `inside_horizontal` — как `top` у не-первой строки. Это сохраняет неоднородные исходные границы и позволяет border-only snapshot иметь пустые записи для незатронутых ячеек.
 - После применения restore состояние повторно читается и сравнивается по полному footprint. Workbook snapshot удаляется только после успешной проверки и durable host commit `restored`; ошибка commit не вызывает cleanup, а ошибка самого cleanup возвращает `cleanupPending` без ложного сообщения о провале уже выполненного restore.
 - Полный `npm run check` проходит: 365 Add-in tests, весь Go suite, lint/typecheck и production build. Strict OpenSpec validation также проходит.
+
+## 2026-09-17 — task 10.5
+
+- **Согласовано пользователем в режиме реализации без промежуточных вопросов.** Новые recovery chunks получают ISO UTC timestamp в шестой колонке namespaced worksheet `_xlmcp_recovery_v1`; старые пятиколоночные записи остаются полностью читаемыми и в inventory получают `createdAt: null`.
+- Добавлен read-only inventory snapshots, который классифицирует отдельно snapshot и baseline как `missing`, `complete` или `incomplete`, показывает их timestamps и считает повреждённые строки. Инвентаризация ничего не удаляет и сохраняет snapshot-only, неполные, устаревшие и malformed записи для расследования.
+- Возраст snapshot никогда сам по себе не является основанием для удаления. TTL/eviction durable result cache, restart relay и истечение result body не затрагивают workbook recovery data; автоматический cleanup остаётся разрешён только после проверенного restore и durable host commit `restored`.
+- Документирована безопасная ручная процедура: сначала backup, остановка mutations и проверка статуса/области каждого snapshot id; затем явное решение о восстановлении либо отказе. В MVP нет bulk-cleanup command, а удаление всей recovery worksheet допускается только как крайняя мера после разбора каждой записи; отдельные chunks вручную менять или удалять нельзя.
+- Полный `npm run check` проходит: 366 Add-in tests, весь Go suite, lint/typecheck и production build. Strict OpenSpec validation также проходит.

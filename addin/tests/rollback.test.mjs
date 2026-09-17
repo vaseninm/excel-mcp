@@ -423,7 +423,7 @@ function fakeRecoveryExcel() {
             return [[state.recoveryRows[0]?.[0]]];
           },
           set values(value) {
-            state.recoveryRows[0] = [value[0][0], "", "", "", ""];
+            state.recoveryRows[0] = [value[0][0], "", "", "", "", ""];
           },
         };
       },
@@ -437,7 +437,7 @@ function fakeRecoveryExcel() {
       },
       getRangeByIndexes(startRow, startColumn, rowCount, columnCount) {
         assert.equal(startColumn, 0);
-        assert.equal(columnCount, 5);
+        assert.equal(columnCount, 6);
         return {
           set values(rows) {
             for (let offset = 0; offset < rowCount; offset += 1) {
@@ -446,7 +446,7 @@ function fakeRecoveryExcel() {
           },
           clear() {
             for (let offset = 0; offset < rowCount; offset += 1) {
-              state.recoveryRows[startRow + offset] = ["", "", "", "", ""];
+              state.recoveryRows[startRow + offset] = ["", "", "", "", "", ""];
             }
           },
         };
@@ -657,6 +657,77 @@ test("Office recovery store round-trips inert snapshot, baseline and exact resto
     excel.state.recoveryRows.slice(1).some((row) => row[0] === "snapshot-1"),
     false,
   );
+});
+
+test("recovery inventory timestamps snapshots and retains orphaned, legacy, and corrupt rows", async () => {
+  const excel = fakeRecoveryExcel();
+  let now = new Date("2026-09-17T10:00:00.000Z");
+  const store = new OfficeRecoveryStore({
+    run: excel.run,
+    supportsApi: () => true,
+    now: () => now,
+  });
+  const original = await store.captureAndStore("snapshot-inventory", {
+    sheet: "Data",
+    range: "A1:B2",
+    values: [
+      [1, 2],
+      [3, 4],
+    ],
+  });
+  assert.deepEqual(await store.inspectSnapshots(), {
+    snapshots: [
+      {
+        snapshotId: "snapshot-inventory",
+        snapshot: "complete",
+        baseline: "missing",
+        snapshotCreatedAt: "2026-09-17T10:00:00.000Z",
+        baselineCreatedAt: null,
+      },
+    ],
+    corruptRows: 0,
+  });
+
+  now = new Date("2036-09-17T10:00:00.000Z");
+  assert.equal(
+    excel.state.recoveryRows.slice(1).some((row) => row[0] === "snapshot-inventory"),
+    true,
+    "age alone never deletes a workbook snapshot",
+  );
+  await store.captureBaseline("snapshot-inventory", original);
+  const legacyRow = excel.state.recoveryRows.find(
+    (row) => row[0] === "snapshot-inventory" && row[1] === "snapshot",
+  );
+  legacyRow[5] = "";
+  excel.state.recoveryRows.push([
+    "snapshot-incomplete",
+    "snapshot",
+    1,
+    2,
+    "abc",
+    "2036-09-17T10:00:00.000Z",
+  ]);
+  excel.state.recoveryRows.push(["bad id!", "snapshot", 0, 1, "abc", ""]);
+
+  assert.deepEqual(await store.inspectSnapshots(), {
+    snapshots: [
+      {
+        snapshotId: "snapshot-incomplete",
+        snapshot: "incomplete",
+        baseline: "missing",
+        snapshotCreatedAt: "2036-09-17T10:00:00.000Z",
+        baselineCreatedAt: null,
+      },
+      {
+        snapshotId: "snapshot-inventory",
+        snapshot: "complete",
+        baseline: "complete",
+        snapshotCreatedAt: null,
+        baselineCreatedAt: "2036-09-17T10:00:00.000Z",
+      },
+    ],
+    corruptRows: 1,
+  });
 });
 
 test("format-only recovery restores number formats without overwriting later contents", async () => {

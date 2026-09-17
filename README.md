@@ -38,6 +38,8 @@ Go build/module caches и npm cache дочерних команд находят
 
 Граница возобновления открытой workbook после рестарта relay описана в [документации session continuity](docs/session-continuity.md). Перезапуск Add-in или повторное открытие файла создают новую session и не переносят recovery по совпадению имени.
 
+Состояния durable mutation, ручная проверка неизвестного исхода и консервативные правила хранения/очистки workbook snapshots описаны в [operation recovery guide](docs/operation-recovery.md). Истечение result-cache body само по себе не удаляет recovery data из книги.
+
 Отдельный от pairing credential durable HMAC keyring, его rotation/revocation и fail-closed persistence описаны в [документации signing keyring](docs/signing-keyring.md).
 
 Сетевые ограничения HTTPS boundary, lifecycle, pairing и transport/control endpoints описаны в [документации relay HTTPS](docs/relay-https.md), запуск host — в [`serve` guide](docs/serve.md), stdio subprocess — в [`mcp` guide](docs/mcp.md), а readiness checks — в [`doctor` guide](docs/doctor.md). Pairing UI/явный вывод, session registration и Add-in transport loop ещё не подключены.
