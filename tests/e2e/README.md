@@ -26,3 +26,11 @@ insert/delete actions temporarily shift an entire row or column. It verifies tha
 Excel updates formula references on insert, restores them on the matching delete,
 and returns explicit `SHEET_NOT_FOUND` and `RANGE_INVALID` errors. Always run it
 in a new disposable workbook with no important data.
+
+The delete-recovery probe independently exercises sheet, row, and column deletion.
+For each kind it verifies the fail-closed preview, performs the natural inverse
+(recreate the sheet or insert the deleted axis), restores the deleted value, and
+then proves that an external formula still contains `#REF!`. These negative Mac
+results are the gate that keeps `restore_supported: false`; a future recovery
+design must replace the candidate and make the corresponding probe positive
+before that operation kind can advertise automatic restore.

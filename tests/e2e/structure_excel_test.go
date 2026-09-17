@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,6 +156,201 @@ func TestNativeStructureFormulaReferencesAndErrors(t *testing.T) {
 	}
 }
 
+func TestDeleteRecoveryCandidatesRemainUnsupported(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Excel for Mac integration test")
+	}
+	relayOrigin := requiredEnvironment(t, relayEnvironment)
+	stateDirectory := requiredEnvironment(t, stateEnvironment)
+	caPath := requiredEnvironment(t, caEnvironment)
+	workbookName := requiredEnvironment(t, workbookEnvironment)
+
+	credential, err := auth.LoadPairingCredential(auth.PairingConfig{Directory: stateDirectory + "/auth"})
+	if err != nil {
+		t.Fatalf("load pairing credential: %v", err)
+	}
+	t.Cleanup(credential.Close)
+
+	connection, err := mcpserver.NewClientConnection(mcpserver.RelayClientConfig{
+		Endpoint:   relayOrigin,
+		Authorizer: credential,
+		HTTPClient: integrationHTTPClient(t, caPath),
+	})
+	if err != nil {
+		t.Fatalf("create relay connection: %v", err)
+	}
+
+	handlers := map[string]mcp.ToolHandler{
+		"list_workbooks": connection.ListWorkbooksHandler(),
+	}
+	for _, tool := range []string{"set_range", "modify_sheet", "modify_structure", "get_range"} {
+		handler, handlerErr := connection.Handler(tool)
+		if handlerErr != nil {
+			t.Fatalf("create %s handler: %v", tool, handlerErr)
+		}
+		handlers[tool] = handler
+	}
+	client := integrationClient(t, handlers)
+
+	listing := callTool(t, client, "list_workbooks", nil)
+	session, sheet := exactWorkbookSession(t, listing.StructuredContent, workbookName)
+	operationPrefix := fmt.Sprintf("delete-recovery-e2e-%d", time.Now().UnixNano())
+	deletedSheet := fmt.Sprintf("RbkRefs%d", time.Now().UnixNano()%100_000_000)
+
+	t.Run("delete sheet reconstruction does not repair external references", func(t *testing.T) {
+		callTool(t, client, "modify_sheet", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-create-sheet",
+			"action":       "create",
+			"name":         deletedSheet,
+			"activate":     false,
+		})
+		assertRestoreUnsupportedPreview(t, callTool(t, client, "modify_sheet", map[string]any{
+			"session": session,
+			"action":  "delete",
+			"name":    deletedSheet,
+			"force":   false,
+		}).StructuredContent)
+		callTool(t, client, "set_range", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-seed-deleted-sheet",
+			"sheet":        deletedSheet,
+			"range":        "A1",
+			"values":       []any{[]any{17}},
+		})
+		original := "=" + deletedSheet + "!A1"
+		callTool(t, client, "set_range", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-seed-sheet-reference",
+			"sheet":        sheet,
+			"range":        "Z1",
+			"formulas":     []any{[]any{original}},
+		})
+		callTool(t, client, "modify_sheet", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-delete-sheet",
+			"action":       "delete",
+			"name":         deletedSheet,
+			"force":        true,
+		})
+		callTool(t, client, "modify_sheet", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-recreate-sheet",
+			"action":       "create",
+			"name":         deletedSheet,
+			"activate":     false,
+		})
+		callTool(t, client, "set_range", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-restore-sheet-value",
+			"sheet":        deletedSheet,
+			"range":        "A1",
+			"values":       []any{[]any{17}},
+		})
+		assertBrokenFormula(t, client, session, sheet, "Z1", original)
+	})
+
+	t.Run("delete row inverse does not repair deleted-cell references", func(t *testing.T) {
+		assertRestoreUnsupportedPreview(t, callTool(t, client, "modify_structure", map[string]any{
+			"session": session,
+			"action":  "delete_rows",
+			"sheet":   sheet,
+			"row":     200,
+			"count":   1,
+			"force":   false,
+		}).StructuredContent)
+		callTool(t, client, "set_range", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-seed-row-value",
+			"sheet":        sheet,
+			"range":        "A200",
+			"values":       []any{[]any{23}},
+		})
+		callTool(t, client, "set_range", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-seed-row-reference",
+			"sheet":        sheet,
+			"range":        "C210",
+			"formulas":     []any{[]any{"=A200"}},
+		})
+		callTool(t, client, "modify_structure", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-delete-row-candidate",
+			"action":       "delete_rows",
+			"sheet":        sheet,
+			"row":          200,
+			"count":        1,
+			"force":        true,
+		})
+		callTool(t, client, "modify_structure", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-insert-row-candidate",
+			"action":       "insert_rows",
+			"sheet":        sheet,
+			"row":          200,
+			"count":        1,
+		})
+		callTool(t, client, "set_range", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-restore-row-value",
+			"sheet":        sheet,
+			"range":        "A200",
+			"values":       []any{[]any{23}},
+		})
+		assertBrokenFormula(t, client, session, sheet, "C210", "=A200")
+	})
+
+	t.Run("delete column inverse does not repair deleted-cell references", func(t *testing.T) {
+		assertRestoreUnsupportedPreview(t, callTool(t, client, "modify_structure", map[string]any{
+			"session": session,
+			"action":  "delete_columns",
+			"sheet":   sheet,
+			"column":  "T",
+			"count":   1,
+			"force":   false,
+		}).StructuredContent)
+		callTool(t, client, "set_range", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-seed-column-value",
+			"sheet":        sheet,
+			"range":        "T200",
+			"values":       []any{[]any{31}},
+		})
+		callTool(t, client, "set_range", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-seed-column-reference",
+			"sheet":        sheet,
+			"range":        "Z200",
+			"formulas":     []any{[]any{"=T200"}},
+		})
+		callTool(t, client, "modify_structure", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-delete-column-candidate",
+			"action":       "delete_columns",
+			"sheet":        sheet,
+			"column":       "T",
+			"count":        1,
+			"force":        true,
+		})
+		callTool(t, client, "modify_structure", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-insert-column-candidate",
+			"action":       "insert_columns",
+			"sheet":        sheet,
+			"column":       "T",
+			"count":        1,
+		})
+		callTool(t, client, "set_range", map[string]any{
+			"session":      session,
+			"operation_id": operationPrefix + "-restore-column-value",
+			"sheet":        sheet,
+			"range":        "T200",
+			"values":       []any{[]any{31}},
+		})
+		assertBrokenFormula(t, client, session, sheet, "Z200", "=T200")
+	})
+}
+
 func integrationHTTPClient(t *testing.T, caPath string) *http.Client {
 	t.Helper()
 	certificate, err := os.ReadFile(caPath)
@@ -226,4 +422,50 @@ func callToolErrorCode(
 		t.Fatalf("call %s returned an invalid error envelope: %#v", name, result.StructuredContent)
 	}
 	return envelope.Error.Code
+}
+
+func assertRestoreUnsupportedPreview(t *testing.T, value any) {
+	t.Helper()
+	var envelope struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			RequiresConfirmation bool `json:"requires_confirmation"`
+			RestoreSupported     bool `json:"restore_supported"`
+		} `json:"result"`
+	}
+	decodeStructured(t, value, &envelope)
+	if !envelope.OK || !envelope.Result.RequiresConfirmation || envelope.Result.RestoreSupported {
+		t.Fatalf("delete preview does not fail closed: %#v", value)
+	}
+}
+
+func assertBrokenFormula(
+	t *testing.T,
+	client *mcp.ClientSession,
+	session string,
+	sheet string,
+	address string,
+	original string,
+) {
+	t.Helper()
+	read := callTool(t, client, "get_range", map[string]any{
+		"session": session,
+		"sheet":   sheet,
+		"range":   address,
+		"include": []any{"formulas"},
+	})
+	var envelope struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Formulas [][]any `json:"formulas"`
+		} `json:"result"`
+	}
+	decodeStructured(t, read.StructuredContent, &envelope)
+	if !envelope.OK || len(envelope.Result.Formulas) != 1 || len(envelope.Result.Formulas[0]) != 1 {
+		t.Fatalf("invalid formula read for %s: %#v", address, read.StructuredContent)
+	}
+	formula, ok := envelope.Result.Formulas[0][0].(string)
+	if !ok || formula == original || !strings.Contains(formula, "#REF!") {
+		t.Fatalf("%s formula after candidate inverse = %#v; want a #REF! distinct from %q", address, envelope.Result.Formulas[0][0], original)
+	}
 }
