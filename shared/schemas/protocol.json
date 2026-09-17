@@ -331,6 +331,27 @@
             }
           }
         },
+        "formatting": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/snapshot_cell_format"
+            }
+          }
+        },
+        "row_heights": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "minimum": 0 }
+        },
+        "column_widths": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "minimum": 0 }
+        },
         "footprint": {
           "type": "object",
           "additionalProperties": false,
@@ -340,7 +361,29 @@
             },
             "number_format": {
               "type": "boolean"
-            }
+            },
+            "font": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": ["name", "size", "bold", "italic", "underline", "color"]
+              }
+            },
+            "fill": { "const": true },
+            "horizontal_alignment": { "const": true },
+            "vertical_alignment": { "const": true },
+            "wrap_text": { "const": true },
+            "borders": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/snapshot_border_edge"
+              }
+            },
+            "row_height": { "const": true },
+            "column_width": { "const": true }
           },
           "required": [
             "contents",
@@ -348,17 +391,11 @@
           ],
           "not": {
             "properties": {
-              "contents": {
-                "const": false
-              },
-              "number_format": {
-                "const": false
-              }
+              "contents": { "const": false },
+              "number_format": { "const": false }
             },
-            "required": [
-              "contents",
-              "number_format"
-            ]
+            "required": ["contents", "number_format"],
+            "maxProperties": 2
           }
         }
       },
@@ -372,7 +409,53 @@
         "number_formats",
         "footprint"
       ],
-      "description": "Minimal set_range snapshot for scalar formulas, typed constants/blanks and number format. Matrix dimensions are checked semantically."
+      "description": "Inert set_range snapshot for exact A1 formulas, typed constants/blanks, supported formatting and whole-row/column sizing. Matrix dimensions are checked semantically."
+    },
+    "snapshot_border_edge": {
+      "type": "string",
+      "enum": [
+        "top", "bottom", "left", "right", "inside_horizontal", "inside_vertical",
+        "diagonal_down", "diagonal_up"
+      ]
+    },
+    "snapshot_cell_format": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "font": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string", "maxLength": 1024 },
+            "size": { "type": "number", "minimum": 0 },
+            "bold": { "type": "boolean" },
+            "italic": { "type": "boolean" },
+            "underline": { "type": "string", "maxLength": 256 },
+            "color": { "type": "string", "maxLength": 1024 }
+          },
+          "minProperties": 1
+        },
+        "fill": { "type": "string", "maxLength": 1024 },
+        "horizontal_alignment": { "type": "string", "maxLength": 256 },
+        "vertical_alignment": { "type": "string", "maxLength": 256 },
+        "wrap_text": { "type": "boolean" },
+        "borders": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "edge": { "$ref": "#/$defs/snapshot_border_edge" },
+              "style": { "type": "string", "maxLength": 256 },
+              "color": { "type": "string", "maxLength": 1024 },
+              "weight": { "type": "string", "maxLength": 256 }
+            },
+            "required": ["edge", "style", "color", "weight"]
+          }
+        }
+      },
+      "minProperties": 1
     },
     "recovery_snapshot_registration": {
       "type": "object",

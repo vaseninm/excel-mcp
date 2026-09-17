@@ -83,6 +83,12 @@ export type TypedSnapshotCell =
       formula: string;
     };
 /**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "snapshot_border_edge".
+ */
+export type SnapshotBorderEdge =
+  "top" | "bottom" | "left" | "right" | "inside_horizontal" | "inside_vertical" | "diagonal_down" | "diagonal_up";
+/**
  * A1 source, optionally sheet-qualified; never an external workbook/file reference. Adapter resolves geometry.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
@@ -509,7 +515,7 @@ export interface SessionRegistration {
   resume_credential?: Token;
 }
 /**
- * Minimal set_range snapshot for scalar formulas, typed constants/blanks and number format. Matrix dimensions are checked semantically.
+ * Inert set_range snapshot for exact A1 formulas, typed constants/blanks, supported formatting and whole-row/column sizing. Matrix dimensions are checked semantically.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
  * via the `definition` "set_range_snapshot".
@@ -528,10 +534,74 @@ export interface SetRangeSnapshot {
    * @minItems 1
    */
   number_formats: [[string, ...string[]], ...[string, ...string[]][]];
+  /**
+   * @minItems 1
+   */
+  formatting?: [[SnapshotCellFormat, ...SnapshotCellFormat[]], ...[SnapshotCellFormat, ...SnapshotCellFormat[]][]];
+  /**
+   * @minItems 1
+   */
+  row_heights?: [number, ...number[]];
+  /**
+   * @minItems 1
+   */
+  column_widths?: [number, ...number[]];
   footprint: {
     contents: boolean;
     number_format: boolean;
+    /**
+     * @minItems 1
+     */
+    font?: [
+      "name" | "size" | "bold" | "italic" | "underline" | "color",
+      ...("name" | "size" | "bold" | "italic" | "underline" | "color")[]
+    ];
+    fill?: true;
+    horizontal_alignment?: true;
+    vertical_alignment?: true;
+    wrap_text?: true;
+    /**
+     * @minItems 1
+     */
+    borders?: [SnapshotBorderEdge, ...SnapshotBorderEdge[]];
+    row_height?: true;
+    column_width?: true;
   };
+}
+/**
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "snapshot_cell_format".
+ */
+export interface SnapshotCellFormat {
+  font?: {
+    name?: string;
+    size?: number;
+    bold?: boolean;
+    italic?: boolean;
+    underline?: string;
+    color?: string;
+  };
+  fill?: string;
+  horizontal_alignment?: string;
+  vertical_alignment?: string;
+  wrap_text?: boolean;
+  /**
+   * @minItems 1
+   */
+  borders?: [
+    {
+      edge: SnapshotBorderEdge;
+      style: string;
+      color: string;
+      weight: string;
+    },
+    ...{
+      edge: SnapshotBorderEdge;
+      style: string;
+      color: string;
+      weight: string;
+    }[]
+  ];
 }
 /**
  * Authenticated transient Add-in registration. The host hashes snapshot but persists only its signed token and opaque reference.

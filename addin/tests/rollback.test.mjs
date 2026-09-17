@@ -338,6 +338,32 @@ test("coordinator rejects a host digest mismatch before mutation can begin", asy
 });
 
 function fakeRecoveryExcel() {
+  const border = (style, color, weight) => ({ style, color, weight, load() {} });
+  const cellFormat = (overrides = {}) => ({
+    font: {
+      name: "Aptos",
+      size: 11,
+      bold: false,
+      italic: true,
+      underline: "None",
+      color: "#112233",
+      load() {},
+    },
+    fill: { color: "#F0F0F0", load() {} },
+    horizontalAlignment: "Left",
+    verticalAlignment: "Bottom",
+    wrapText: false,
+    borders: {
+      getItem(edge) {
+        return {
+          EdgeTop: border("Continuous", "#445566", "Thin"),
+          InsideVertical: border("Dash", "#778899", "Medium"),
+        }[edge];
+      },
+    },
+    load() {},
+    ...overrides,
+  });
   const state = {
     recoveryExists: false,
     recoveryVisibility: "Visible",
@@ -362,6 +388,12 @@ function fakeRecoveryExcel() {
         ["General", "0.00"],
         ["General", "General"],
       ],
+      cellFormats: [
+        [cellFormat(), cellFormat()],
+        [cellFormat(), cellFormat()],
+      ],
+      rowHeights: [17, 23],
+      columnWidths: [64, 91],
       formulaCells: [[0, 1]],
       hasSpill: false,
       savedAsArray: false,
@@ -461,6 +493,7 @@ function fakeRecoveryExcel() {
       },
       getCell(row, column) {
         return {
+          format: target.cellFormats[row][column],
           set formulas(value) {
             target.formulas[row][column] = value[0][0];
             target.values[row][column] = 999;
@@ -484,6 +517,30 @@ function fakeRecoveryExcel() {
                     : Number.isInteger(actual)
                       ? "Integer"
                       : "Double";
+          },
+        };
+      },
+      getRow(row) {
+        return {
+          getEntireRow() {
+            return {
+              format: {
+                rowHeight: target.rowHeights[row],
+                load() {},
+              },
+            };
+          },
+        };
+      },
+      getColumn(column) {
+        return {
+          getEntireColumn() {
+            return {
+              format: {
+                columnWidth: target.columnWidths[column],
+                load() {},
+              },
+            };
           },
         };
       },
@@ -618,6 +675,118 @@ test("format-only recovery restores number formats without overwriting later con
     ["General", "0.00"],
     ["General", "General"],
   ]);
+});
+
+test("rich formatting snapshot stores the complete requested footprint without copy-all formulas", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const original = await store.captureAndStore("snapshot-rich-format", {
+    sheet: "Data",
+    range: "A1:B2",
+    format: {
+      font: {
+        name: "Courier New",
+        size: 14,
+        bold: true,
+        italic: false,
+        underline: "single",
+        color: "#ABCDEF",
+      },
+      fill: "#010203",
+      number_format: "0.000",
+      horizontal_alignment: "center",
+      vertical_alignment: "top",
+      wrap_text: true,
+      borders: [
+        { edge: "top", style: "continuous" },
+        { edge: "inside_vertical", color: "#FFFFFF" },
+      ],
+      autofit_rows: true,
+      autofit_columns: true,
+    },
+  });
+
+  assert.deepEqual(original.footprint, {
+    contents: false,
+    number_format: true,
+    font: ["name", "size", "bold", "italic", "underline", "color"],
+    fill: true,
+    horizontal_alignment: true,
+    vertical_alignment: true,
+    wrap_text: true,
+    borders: ["top", "inside_vertical"],
+    row_height: true,
+    column_width: true,
+  });
+  assert.deepEqual(original.row_heights, [17, 23]);
+  assert.deepEqual(original.column_widths, [64, 91]);
+  assert.deepEqual(original.formatting[0][0], {
+    font: {
+      name: "Aptos",
+      size: 11,
+      bold: false,
+      italic: true,
+      underline: "None",
+      color: "#112233",
+    },
+    fill: "#F0F0F0",
+    horizontal_alignment: "Left",
+    vertical_alignment: "Bottom",
+    wrap_text: false,
+    borders: [
+      { edge: "top", style: "Continuous", color: "#445566", weight: "Thin" },
+      { edge: "inside_vertical", style: "Dash", color: "#778899", weight: "Medium" },
+    ],
+  });
+  assert.deepEqual(original.cells[0], [
+    { kind: "string", value: "=literal" },
+    { kind: "formula", formula: "=A1+1" },
+  ]);
+  assert.equal("values" in original, false);
+  assert.equal("formulas" in original, false);
+});
+
+test("rich snapshot includes only requested properties and rejects dimension drift", () => {
+  const range = {
+    address: "Data!A1",
+    rowIndex: 0,
+    columnIndex: 0,
+    rowCount: 1,
+    columnCount: 1,
+    values: [[1]],
+    formulas: [[1]],
+    valueTypes: [["Double"]],
+    numberFormat: [["General"]],
+  };
+  const footprint = {
+    contents: false,
+    number_format: false,
+    font: ["bold"],
+    row_height: true,
+  };
+  const captured = snapshotFromLoadedRange("sheet-1", range, [], false, false, {
+    footprint,
+    loadedFormatting: {
+      cells: [[{ format: { font: { bold: true } }, borders: [] }]],
+      rowFormats: [{ rowHeight: 19 }],
+    },
+  });
+  assert.deepEqual(captured.formatting, [[{ font: { bold: true } }]]);
+  assert.deepEqual(captured.row_heights, [19]);
+  assert.equal("column_widths" in captured, false);
+
+  assert.throws(
+    () =>
+      canonicalSnapshotJSON({
+        ...captured,
+        formatting: [captured.formatting[0], captured.formatting[0]],
+      }),
+    /formatting matrix does not match/,
+  );
+  assert.throws(
+    () => canonicalSnapshotJSON({ ...captured, row_heights: [19, 20] }),
+    /row heights do not match/,
+  );
 });
 
 test("host-verified restorer authorizes, restores, commits and only then cleans up", async () => {

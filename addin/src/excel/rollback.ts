@@ -3,6 +3,8 @@ import { assertValid, validateSchema } from "../bridge/protocol";
 import type {
   RecoveryRestoreAuthorizationResult,
   SetRangeSnapshot,
+  SnapshotBorderEdge,
+  SnapshotCellFormat,
   TypedSnapshotCell,
 } from "../bridge/protocol.generated";
 import {
@@ -14,6 +16,7 @@ import {
   RelayError,
 } from "../bridge/relay-client";
 import { parseRangeAddress } from "./a1";
+import { prepareRangeFormatting } from "./formatting";
 import { ExcelAdapterCapabilityError, ExcelAdapterInputError } from "./office-workbook-adapter";
 import type { PrimitiveCellValue, SetRangeInput } from "./types";
 
@@ -23,6 +26,32 @@ const chunkLength = 24_000;
 
 type ExcelBatchRunner = <T>(batch: (context: Excel.RequestContext) => Promise<T>) => Promise<T>;
 type SnapshotPart = "snapshot" | "baseline";
+type SnapshotFootprint = SetRangeSnapshot["footprint"];
+
+interface LoadedCellFormat {
+  readonly format: Excel.RangeFormat;
+  readonly borders: readonly {
+    readonly edge: SnapshotBorderEdge;
+    readonly border: Excel.RangeBorder;
+  }[];
+}
+
+interface LoadedSnapshotFormatting {
+  readonly cells?: readonly (readonly LoadedCellFormat[])[];
+  readonly rowFormats?: readonly Excel.RangeFormat[];
+  readonly columnFormats?: readonly Excel.RangeFormat[];
+}
+
+const nativeBorderEdges: Record<SnapshotBorderEdge, string> = {
+  top: "EdgeTop",
+  bottom: "EdgeBottom",
+  left: "EdgeLeft",
+  right: "EdgeRight",
+  inside_horizontal: "InsideHorizontal",
+  inside_vertical: "InsideVertical",
+  diagonal_down: "DiagonalDown",
+  diagonal_up: "DiagonalUp",
+};
 
 export class RestoreConflictError extends Error {
   readonly code = "RESTORE_CONFLICT";
@@ -60,6 +89,93 @@ export interface SetRangeRecovery {
 
 export interface SetRangeRestorer {
   restore(request: RecoveryRestoreRequest): Promise<RestoreResult>;
+}
+
+function snapshotFootprint(input: SetRangeInput): SnapshotFootprint {
+  if (input.format !== undefined) prepareRangeFormatting(input.format);
+  const font = input.format?.font === undefined ? undefined : Object.keys(input.format.font);
+  const borders = input.format?.borders?.map((border) => border.edge as SnapshotBorderEdge);
+  const footprint: SnapshotFootprint = {
+    contents: input.values !== undefined || input.formulas !== undefined,
+    number_format: input.numberFormats !== undefined || input.format?.number_format !== undefined,
+    ...(font === undefined || font.length === 0
+      ? {}
+      : { font: font as NonNullable<SnapshotFootprint["font"]> }),
+    ...(input.format?.fill === undefined ? {} : { fill: true as const }),
+    ...(input.format?.horizontal_alignment === undefined
+      ? {}
+      : { horizontal_alignment: true as const }),
+    ...(input.format?.vertical_alignment === undefined
+      ? {}
+      : { vertical_alignment: true as const }),
+    ...(input.format?.wrap_text === undefined ? {} : { wrap_text: true as const }),
+    ...(borders === undefined
+      ? {}
+      : { borders: borders as NonNullable<SnapshotFootprint["borders"]> }),
+    ...(input.format?.row_height === undefined && input.format?.autofit_rows !== true
+      ? {}
+      : { row_height: true as const }),
+    ...(input.format?.column_width === undefined && input.format?.autofit_columns !== true
+      ? {}
+      : { column_width: true as const }),
+  };
+  if (Object.keys(footprint).length === 2 && !footprint.contents && !footprint.number_format) {
+    throw new ExcelAdapterInputError("set_range recovery footprint is empty");
+  }
+  return footprint;
+}
+
+function loadSnapshotFormatting(
+  range: Excel.Range,
+  footprint: SnapshotFootprint,
+): LoadedSnapshotFormatting {
+  const needsCells =
+    footprint.font !== undefined ||
+    footprint.fill === true ||
+    footprint.horizontal_alignment === true ||
+    footprint.vertical_alignment === true ||
+    footprint.wrap_text === true ||
+    footprint.borders !== undefined;
+  const cells = needsCells
+    ? Array.from({ length: range.rowCount }, (_, row) =>
+        Array.from({ length: range.columnCount }, (_, column) => {
+          const format = range.getCell(row, column).format;
+          if (footprint.font !== undefined) format.font.load(footprint.font.join(","));
+          if (footprint.fill) format.fill.load("color");
+          const rangeProperties = [
+            ...(footprint.horizontal_alignment ? ["horizontalAlignment"] : []),
+            ...(footprint.vertical_alignment ? ["verticalAlignment"] : []),
+            ...(footprint.wrap_text ? ["wrapText"] : []),
+          ];
+          if (rangeProperties.length > 0) format.load(rangeProperties.join(","));
+          const borders = (footprint.borders ?? []).map((edge) => {
+            const border = format.borders.getItem(nativeBorderEdges[edge] as Excel.BorderIndex);
+            border.load("style,color,weight");
+            return { edge, border };
+          });
+          return { format, borders };
+        }),
+      )
+    : undefined;
+  const rowFormats = footprint.row_height
+    ? Array.from({ length: range.rowCount }, (_, row) => {
+        const format = range.getRow(row).getEntireRow().format;
+        format.load("rowHeight");
+        return format;
+      })
+    : undefined;
+  const columnFormats = footprint.column_width
+    ? Array.from({ length: range.columnCount }, (_, column) => {
+        const format = range.getColumn(column).getEntireColumn().format;
+        format.load("columnWidth");
+        return format;
+      })
+    : undefined;
+  return {
+    ...(cells === undefined ? {} : { cells }),
+    ...(rowFormats === undefined ? {} : { rowFormats }),
+    ...(columnFormats === undefined ? {} : { columnFormats }),
+  };
 }
 
 class RestoreHostError extends Error {
@@ -220,12 +336,7 @@ export class OfficeRecoveryStore {
   async captureAndStore(snapshotId: string, input: SetRangeInput): Promise<SetRangeSnapshot> {
     requireSnapshotId(snapshotId);
     const target = parseRangeAddress(input.range);
-    const snapshot = await this.#capture(
-      input.sheet,
-      target.address,
-      input.values !== undefined || input.formulas !== undefined,
-      input.numberFormats !== undefined,
-    );
+    const snapshot = await this.#capture(input.sheet, target.address, snapshotFootprint(input));
     await this.#writePart(snapshotId, "snapshot", snapshot);
     const roundTripped = await this.#readPart(snapshotId, "snapshot");
     if (!snapshotsEqual(snapshot, roundTripped)) {
@@ -275,8 +386,7 @@ export class OfficeRecoveryStore {
     const captured = await this.#capture(
       reference.sheet_id,
       reference.address,
-      reference.footprint.contents,
-      reference.footprint.number_format,
+      reference.footprint,
     );
     if (
       captured.sheet_id !== reference.sheet_id ||
@@ -292,8 +402,7 @@ export class OfficeRecoveryStore {
   async #capture(
     sheetNameOrId: string,
     address: string,
-    contentsFootprint: boolean,
-    numberFormatFootprint: boolean,
+    footprint: SnapshotFootprint,
   ): Promise<SetRangeSnapshot> {
     if (!this.#supportsApi()) {
       throw new ExcelAdapterCapabilityError("Safe set_range rollback requires ExcelApi 1.13");
@@ -311,6 +420,7 @@ export class OfficeRecoveryStore {
       }
       const formulaAreas = range.getSpecialCellsOrNullObject("Formulas");
       const mergedAreas = range.getMergedAreasOrNullObject();
+      const loadedFormatting = loadSnapshotFormatting(range, footprint);
       worksheet.load("id");
       range.load(
         "address,rowIndex,columnIndex,rowCount,columnCount,values,formulas,valueTypes,numberFormat,hasSpill,savedAsArray",
@@ -342,8 +452,9 @@ export class OfficeRecoveryStore {
         worksheet.id,
         range,
         formulaRanges,
-        contentsFootprint,
-        numberFormatFootprint,
+        footprint.contents,
+        footprint.number_format,
+        { footprint, loadedFormatting },
       );
     });
   }
@@ -484,7 +595,24 @@ export function snapshotFromLoadedRange(
   formulaRanges: readonly Excel.Range[],
   contentsFootprint: boolean,
   numberFormatFootprint: boolean,
+  options?: {
+    readonly footprint: SnapshotFootprint;
+    readonly loadedFormatting: LoadedSnapshotFormatting;
+  },
 ): SetRangeSnapshot {
+  const footprint = options?.footprint ?? {
+    contents: contentsFootprint,
+    number_format: numberFormatFootprint,
+  };
+  const formatting = options?.loadedFormatting.cells?.map((row) =>
+    row.map((loaded) => snapshotCellFormat(loaded, footprint)),
+  );
+  const rowHeights = options?.loadedFormatting.rowFormats?.map((format) =>
+    requiredFiniteNumber(format.rowHeight, "row height"),
+  );
+  const columnWidths = options?.loadedFormatting.columnFormats?.map((format) =>
+    requiredFiniteNumber(format.columnWidth, "column width"),
+  );
   const snapshot = {
     version: 1,
     sheet_id: sheetId,
@@ -498,10 +626,83 @@ export function snapshotFromLoadedRange(
       range.rowCount,
       range.columnCount,
     ),
-    footprint: { contents: contentsFootprint, number_format: numberFormatFootprint },
+    ...(formatting === undefined ? {} : { formatting }),
+    ...(rowHeights === undefined ? {} : { row_heights: rowHeights }),
+    ...(columnWidths === undefined ? {} : { column_widths: columnWidths }),
+    footprint,
   } as SetRangeSnapshot;
   assertValid("set_range snapshot", validateSchema("set_range_snapshot", snapshot));
+  validateSnapshotDimensions(snapshot);
   return snapshot;
+}
+
+function snapshotCellFormat(
+  loaded: LoadedCellFormat,
+  footprint: SnapshotFootprint,
+): SnapshotCellFormat {
+  const font = footprint.font?.reduce<Record<string, string | number | boolean>>(
+    (result, property) => {
+      const value = loaded.format.font[property];
+      if (property === "size") result[property] = requiredFiniteNumber(value, `font.${property}`);
+      else if (property === "bold" || property === "italic")
+        result[property] = requiredBoolean(value, `font.${property}`);
+      else result[property] = requiredString(value, `font.${property}`);
+      return result;
+    },
+    {},
+  );
+  const snapshot = {
+    ...(font === undefined ? {} : { font }),
+    ...(footprint.fill ? { fill: requiredString(loaded.format.fill.color, "fill color") } : {}),
+    ...(footprint.horizontal_alignment
+      ? {
+          horizontal_alignment: requiredString(
+            loaded.format.horizontalAlignment,
+            "horizontal alignment",
+          ),
+        }
+      : {}),
+    ...(footprint.vertical_alignment
+      ? {
+          vertical_alignment: requiredString(loaded.format.verticalAlignment, "vertical alignment"),
+        }
+      : {}),
+    ...(footprint.wrap_text
+      ? { wrap_text: requiredBoolean(loaded.format.wrapText, "wrap text") }
+      : {}),
+    ...(footprint.borders === undefined
+      ? {}
+      : {
+          borders: loaded.borders.map(({ edge, border }) => ({
+            edge,
+            style: requiredString(border.style, `${edge} border style`),
+            color: requiredString(border.color, `${edge} border color`),
+            weight: requiredString(border.weight, `${edge} border weight`),
+          })),
+        }),
+  } as SnapshotCellFormat;
+  return snapshot;
+}
+
+function requiredString(value: unknown, name: string): string {
+  if (typeof value !== "string") {
+    throw new ExcelAdapterCapabilityError(`Excel returned an invalid ${name}`);
+  }
+  return value;
+}
+
+function requiredFiniteNumber(value: unknown, name: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new ExcelAdapterCapabilityError(`Excel returned an invalid ${name}`);
+  }
+  return value;
+}
+
+function requiredBoolean(value: unknown, name: string): boolean {
+  if (typeof value !== "boolean") {
+    throw new ExcelAdapterCapabilityError(`Excel returned an invalid ${name}`);
+  }
+  return value;
 }
 
 function typedCells(
@@ -600,6 +801,44 @@ function stringMatrix(
   return result as SetRangeSnapshot["number_formats"];
 }
 
+function validateSnapshotDimensions(snapshot: SetRangeSnapshot): void {
+  const rectangular = (matrix: readonly (readonly unknown[])[] | undefined): boolean =>
+    matrix !== undefined &&
+    matrix.length === snapshot.row_count &&
+    matrix.every((row) => row.length === snapshot.column_count);
+  if (!rectangular(snapshot.cells) || !rectangular(snapshot.number_formats)) {
+    throw new ExcelAdapterCapabilityError("Recovery snapshot matrices do not match its geometry");
+  }
+  const cellFormatting =
+    snapshot.footprint.font !== undefined ||
+    snapshot.footprint.fill === true ||
+    snapshot.footprint.horizontal_alignment === true ||
+    snapshot.footprint.vertical_alignment === true ||
+    snapshot.footprint.wrap_text === true ||
+    snapshot.footprint.borders !== undefined;
+  if (
+    cellFormatting !== (snapshot.formatting !== undefined) ||
+    (snapshot.formatting !== undefined && !rectangular(snapshot.formatting))
+  ) {
+    throw new ExcelAdapterCapabilityError(
+      "Recovery formatting matrix does not match its footprint",
+    );
+  }
+  if (
+    (snapshot.footprint.row_height === true) !== (snapshot.row_heights !== undefined) ||
+    (snapshot.row_heights !== undefined && snapshot.row_heights.length !== snapshot.row_count)
+  ) {
+    throw new ExcelAdapterCapabilityError("Recovery row heights do not match its footprint");
+  }
+  if (
+    (snapshot.footprint.column_width === true) !== (snapshot.column_widths !== undefined) ||
+    (snapshot.column_widths !== undefined &&
+      snapshot.column_widths.length !== snapshot.column_count)
+  ) {
+    throw new ExcelAdapterCapabilityError("Recovery column widths do not match its footprint");
+  }
+}
+
 export function sameSnapshotFootprint(left: SetRangeSnapshot, right: SetRangeSnapshot): boolean {
   if (
     left.sheet_id !== right.sheet_id ||
@@ -624,6 +863,7 @@ export function snapshotsEqual(left: SetRangeSnapshot, right: SetRangeSnapshot):
 
 export function canonicalSnapshotJSON(snapshot: SetRangeSnapshot): string {
   assertValid("set_range snapshot", validateSchema("set_range_snapshot", snapshot));
+  validateSnapshotDimensions(snapshot);
   return canonicalJSONValue(snapshot);
 }
 
@@ -651,7 +891,9 @@ export function decodeSnapshotChunks(chunks: readonly string[]): SetRangeSnapsho
   }
   const decoded: unknown = JSON.parse(decodeBase64Url(chunks.join("")));
   assertValid("stored recovery snapshot", validateSchema("set_range_snapshot", decoded));
-  return decoded as SetRangeSnapshot;
+  const snapshot = decoded as SetRangeSnapshot;
+  validateSnapshotDimensions(snapshot);
+  return snapshot;
 }
 
 export async function digestSnapshot(snapshot: SetRangeSnapshot): Promise<string> {
