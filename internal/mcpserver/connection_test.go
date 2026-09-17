@@ -329,6 +329,10 @@ func (harness *connectionRelayHarness) ServeHTTP(response http.ResponseWriter, r
 			"ok": true, "result": map[string]any{"session": entry.session},
 		}
 		if entry.operationID != "" {
+			result["result"] = map[string]any{
+				"success": true, "scope": "range", "sheet": "Revenue", "affected_range": "B10",
+				"summary": "Updated Revenue!B10", "restore_supported": false,
+			}
 			result["operation_id"] = entry.operationID
 			result["execution_state"] = "succeeded"
 			result["mutation_outcome"] = "applied"

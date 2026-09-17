@@ -108,7 +108,7 @@
 - [x] 10.4 Расширить `restore_operation` на полный `set_range` footprint, восстанавливая только затронутые свойства и удаляя snapshot после проверки успешного restore.
 - [x] 10.5 Добавить cleanup/recovery правила для orphaned/expired snapshot sheets без автоматического удаления потенциально нужных данных.
 - [ ] 10.6 По отдельности доказать Mac integration tests для rollback delete sheet/rows/columns и включать `restore_supported: true` только для прошедших operation kinds.
-- [ ] 10.7 Проверить, что каждый preview/write response содержит affected scope, summary и честный restore capability/token contract.
+- [x] 10.7 Проверить, что каждый preview/write response содержит affected scope, summary и честный restore capability/token contract.
 - [ ] 10.8 Реализовать snapshot validation до write, прерывание при сбое снимка, detection неподдерживаемых spill/array/merged/value states и подтверждение записи без rollback.
 - [ ] 10.9 Реализовать канонический footprint comparison: formula strings/typed constants без computed values, только затронутый formatting, свойства целых строк/колонок при sizing/autofit, sheet identity/geometry continuity; сохранять snapshot при конфликте.
 - [ ] 10.10 Проверить Mac rollback B10 с `=A1`, относительных/абсолютных/смешанных/межлистовых формул, пустых ячеек, literal `=text`, размеров строк/колонок, snapshot failure и конфликтующего restore.

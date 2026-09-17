@@ -47,8 +47,9 @@ refresh — изменение. Регистрация схем не публи�
   одного раза. `autofit_rows`/`autofit_columns` — одноразовые флаги только со
   значением `true` и не совмещаются с фиксированным размером той же оси.
   Успешный ответ проходит `set_range_result`: `success`, workbook/sheet identity,
-  `affected_range`, краткий `summary` и `after` с адресом, размерностью и live
-  computed values, прочитанными из Excel отдельным batch после write sync.
+  `scope: range`, `affected_range`, краткий `summary`, полный restore contract и
+  `after` с адресом, размерностью и live computed values, прочитанными из Excel
+  отдельным batch после write sync.
 - `modify_sheet`: `name` — целевой/создаваемый лист; для rename — `new_name`.
 - `modify_structure`: строковые операции используют `row` (с 1) и `count`,
   столбцовые — `column` (буквы) и `count`; размеры — `height`/`width`.
@@ -73,6 +74,14 @@ refresh — изменение. Регистрация схем не публи�
 Mutation response содержит `execution_state`, `mutation_outcome`, `recovery`
 и `retry_safe` независимо от `ok`. Частичная ошибка может иметь
 `mutation_outcome: applied` и `recovery.state: ready`.
+
+Каждый успешный непредпросмотровый write-result дополнительно проходит общую
+схему `write_result_safety`: `success: true`, явный `scope`, непустой `summary`,
+`restore_supported` и адресуемая цель для range/sheet/object scope. При
+`restore_supported: true` обязательны совпадающий `restore_token` и
+`undo_tool: restore_operation`; при `false` оба поля запрещены. Dispatcher
+проверяет это на общей protocol boundary, поэтому новый handler не сможет
+случайно опубликовать неполный или противоречивый safety contract.
 
 Предпросмотр с `result.requires_confirmation: true` — отдельный успешный ответ,
 не успешная mutation: при наличии operation id он требует `not_started` и

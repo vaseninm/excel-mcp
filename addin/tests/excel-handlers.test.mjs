@@ -525,8 +525,12 @@ test("formula-safe set handler exists for tests but is absent from the read tabl
     workbook: "Book.xlsx",
     sheet: "Data",
     sheet_id: "sheet-data",
+    scope: "range",
     affected_range: "B10",
     summary: "Updated B10: 1 formula cells",
+    restore_supported: true,
+    restore_token: "restore-v1.payload.signature",
+    undo_tool: "restore_operation",
     after: {
       address: "B10",
       row_count: 1,
@@ -673,6 +677,7 @@ test("recalculate handler returns explicit workbook scope and non-reversible mut
       mode: "full",
       sheet_count: 3,
       summary: "Fully recalculated Book.xlsx across 3 sheets",
+      restore_supported: false,
     },
     mutation: {
       outcome: "applied",
@@ -740,6 +745,9 @@ test("integration-only copy handler preserves native endpoints and reports compu
     result: {
       success: true,
       workbook: "Book.xlsx",
+      scope: "range",
+      sheet: "Data",
+      affected_range: "C1:E1",
       mode: "formulas",
       source: { sheet: "Data", sheet_id: "sheet-data", address: "B1" },
       destination: {
@@ -751,6 +759,7 @@ test("integration-only copy handler preserves native endpoints and reports compu
         values: [[22, 222, 2222]],
       },
       summary: "Copied Data!B1 to Data!C1:E1",
+      restore_supported: false,
     },
     mutation: {
       outcome: "applied",
@@ -1089,4 +1098,14 @@ test("restore_operation delegates only after input checks and reports restored s
   ]);
   assert.equal(outcome.mutation.outcome, "applied");
   assert.deepEqual(outcome.mutation.recovery, { state: "restored", snapshot_id: "snapshot-1" });
+  assert.deepEqual(outcome.result, {
+    success: true,
+    restored: true,
+    snapshot_id: "snapshot-1",
+    sheet_id: "sheet-1",
+    scope: "range",
+    affected_range: "B10",
+    summary: "Restored B10 on sheet sheet-1",
+    restore_supported: false,
+  });
 });

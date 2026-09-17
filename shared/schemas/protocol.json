@@ -3669,6 +3669,9 @@
               "properties": {
                 "execution_state": {
                   "const": "succeeded"
+                },
+                "result": {
+                  "$ref": "#/$defs/write_result_safety"
                 }
               }
             }
@@ -4759,6 +4762,9 @@
         "sheet_id": {
           "$ref": "#/$defs/office_object_id"
         },
+        "scope": {
+          "const": "range"
+        },
         "affected_range": {
           "$ref": "#/$defs/range"
         },
@@ -4768,6 +4774,15 @@
         },
         "after": {
           "$ref": "#/$defs/set_range_after"
+        },
+        "restore_supported": {
+          "const": true
+        },
+        "restore_token": {
+          "$ref": "#/$defs/token"
+        },
+        "undo_tool": {
+          "const": "restore_operation"
         }
       },
       "required": [
@@ -4775,9 +4790,13 @@
         "workbook",
         "sheet",
         "sheet_id",
+        "scope",
         "affected_range",
         "summary",
-        "after"
+        "after",
+        "restore_supported",
+        "restore_token",
+        "undo_tool"
       ],
       "description": "Verified set_range response with explicit scope and live Excel-computed values."
     },
@@ -4809,6 +4828,9 @@
         "summary": {
           "type": "string",
           "minLength": 1
+        },
+        "restore_supported": {
+          "const": false
         }
       },
       "required": [
@@ -4817,9 +4839,162 @@
         "scope",
         "mode",
         "sheet_count",
-        "summary"
+        "summary",
+        "restore_supported"
       ],
       "description": "Verified workbook-scoped recalculation response produced by Excel's calculation engine."
+    },
+    "write_result_safety": {
+      "type": "object",
+      "properties": {
+        "success": {
+          "const": true
+        },
+        "scope": {
+          "enum": [
+            "workbook",
+            "sheet",
+            "range",
+            "object"
+          ]
+        },
+        "sheet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sheet_id": {
+          "$ref": "#/$defs/office_object_id"
+        },
+        "affected_range": {
+          "type": "string",
+          "minLength": 1
+        },
+        "affected_object": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "restore_supported": {
+          "type": "boolean"
+        },
+        "restore_token": {
+          "$ref": "#/$defs/token"
+        },
+        "undo_tool": {
+          "const": "restore_operation"
+        }
+      },
+      "required": [
+        "success",
+        "scope",
+        "summary",
+        "restore_supported"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "range"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "required": [
+              "affected_range"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "sheet"
+                ]
+              },
+              {
+                "required": [
+                  "sheet_id"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "sheet"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "required": [
+              "sheet",
+              "affected_object"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "object"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "required": [
+              "sheet",
+              "affected_object"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "restore_supported": {
+                "const": true
+              }
+            },
+            "required": [
+              "restore_supported"
+            ]
+          },
+          "then": {
+            "required": [
+              "restore_token",
+              "undo_tool"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "restore_token"
+                  ]
+                },
+                {
+                  "required": [
+                    "undo_tool"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "description": "Safety metadata required on every successful write result. Additional operation-specific fields are allowed."
     },
     "preview": {
       "type": "object",

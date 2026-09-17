@@ -442,6 +442,27 @@ export type RangePage = {
   [k: string]: unknown | undefined;
 };
 /**
+ * Safety metadata required on every successful write result. Additional operation-specific fields are allowed.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "write_result_safety".
+ */
+export type WriteResultSafety = {
+  [k: string]: unknown | undefined;
+} & {
+  success: true;
+  scope: "workbook" | "sheet" | "range" | "object";
+  sheet?: string;
+  sheet_id?: OfficeObjectId;
+  affected_range?: string;
+  affected_object?: string;
+  summary: string;
+  restore_supported: boolean;
+  restore_token?: Token;
+  undo_tool?: "restore_operation";
+  [k: string]: unknown | undefined;
+};
+/**
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
  * via the `definition` "preview".
  */
@@ -942,9 +963,13 @@ export interface SetRangeResult {
   workbook: string;
   sheet: string;
   sheet_id: OfficeObjectId;
+  scope: "range";
   affected_range: Range;
   summary: string;
   after: SetRangeAfter;
+  restore_supported: true;
+  restore_token: Token;
+  undo_tool: "restore_operation";
 }
 /**
  * Verified workbook-scoped recalculation response produced by Excel's calculation engine.
@@ -959,4 +984,5 @@ export interface RecalculateResult {
   mode: "workbook" | "full";
   sheet_count: number;
   summary: string;
+  restore_supported: false;
 }

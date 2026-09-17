@@ -501,7 +501,7 @@ func TestResultEndpointCanonicalizesAndReturnsDurableACK(t *testing.T) {
 	body := `{
 		"ok":true,
 		"version":"1.0.0",
-		"result":{"values":[[1]]},
+		"result":{"success":true,"scope":"range","sheet":"Revenue","affected_range":"B10","summary":"Updated Revenue!B10","restore_supported":true,"restore_token":"signed-token","undo_tool":"restore_operation"},
 		"id":"request-a",
 		"session":"session-a",
 		"nonce":"nonce-a",

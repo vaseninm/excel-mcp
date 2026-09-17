@@ -198,6 +198,10 @@ test("modify_structure maps native row and column actions with recovery unavaila
   assert.equal(outcomes[14].result.merged, true);
   assert.equal(outcomes[15].result.merged, false);
   for (const outcome of outcomes) {
+    assert.equal(outcome.result.scope, "range");
+    assert.equal(outcome.result.sheet, "Data");
+    assert.equal(outcome.result.restore_supported, false);
+    assert.equal(typeof outcome.result.summary, "string");
     assert.equal(outcome.mutation.outcome, "applied");
     assert.deepEqual(outcome.mutation.recovery, {
       state: "unavailable",

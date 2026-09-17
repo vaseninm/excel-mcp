@@ -137,6 +137,10 @@ test("modify_sheet maps every executing action to the modular sheet adapter", as
     { method: "delete", name: "Data" },
   ]);
   for (const outcome of [created, renamed, activated, hidden, unhidden, deleted]) {
+    assert.equal(outcome.result.scope, "sheet");
+    assert.equal(outcome.result.affected_object, outcome.result.sheet);
+    assert.equal(outcome.result.restore_supported, false);
+    assert.equal(typeof outcome.result.summary, "string");
     assert.deepEqual(outcome.mutation.recovery, {
       state: "unavailable",
       reason: "recovery_not_supported",

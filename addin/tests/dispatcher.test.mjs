@@ -32,6 +32,18 @@ function writeCommand(overrides = {}) {
   });
 }
 
+function safeWriteResult(overrides = {}) {
+  return {
+    success: true,
+    scope: "range",
+    sheet: "Revenue",
+    affected_range: "B10",
+    summary: "Updated Revenue!B10",
+    restore_supported: false,
+    ...overrides,
+  };
+}
+
 test("a valid read is answered with a correlated success envelope", async () => {
   const dispatcher = new Dispatcher({
     get_selection: async (context) => {
@@ -75,7 +87,7 @@ test("a mutation success carries outcome, recovery and no retry permission", asy
     set_range: async (context) => {
       assert.equal(context.operationId, "op-1");
       return {
-        result: { sheet: "Revenue", address: "B10" },
+        result: safeWriteResult(),
         mutation: { outcome: "applied", recovery: { state: "unavailable", reason: "no snapshot" } },
       };
     },
@@ -89,9 +101,24 @@ test("a mutation success carries outcome, recovery and no retry permission", asy
   assert.deepEqual(result.recovery, { state: "unavailable", reason: "no snapshot" });
 });
 
+test("a mutation success without write safety metadata is rejected centrally", async () => {
+  const dispatcher = new Dispatcher({
+    set_range: async () => ({
+      result: { success: true, sheet: "Revenue", affected_range: "B10" },
+      mutation: { outcome: "applied", recovery: { state: "unavailable", reason: "no snapshot" } },
+    }),
+  });
+  const result = await dispatcher.dispatch(writeCommand());
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "INVALID_RESULT");
+  assert.equal(result.execution_state, "unknown");
+  assert.equal(result.mutation_outcome, "unknown");
+  assert.equal(result.retry_safe, false);
+});
+
 test("a mutation without recovery metadata uses the stable no-recovery reason", async () => {
   const dispatcher = new Dispatcher({
-    set_range: async () => ({ result: { sheet: "Revenue", address: "B10" } }),
+    set_range: async () => ({ result: safeWriteResult() }),
   });
   const result = await dispatcher.dispatch(writeCommand());
   assert.deepEqual(result.recovery, {
@@ -233,7 +260,7 @@ test("mutations of one workbook never interleave", async () => {
       if (context.operationId === "op-1") await gate;
       events.push(`end:${context.operationId}`);
       return {
-        result: {},
+        result: safeWriteResult({ affected_range: context.operationId === "op-1" ? "A1" : "A2" }),
         mutation: { outcome: "applied", recovery: { state: "unavailable", reason: "none" } },
       };
     },
@@ -268,7 +295,7 @@ test("a failed command does not stall the queue", async () => {
     set_range: async (context) => {
       if (context.operationId === "op-1") throw new Error("boom");
       return {
-        result: { ok: true },
+        result: safeWriteResult({ affected_range: "A2" }),
         mutation: { outcome: "applied", recovery: { state: "unavailable", reason: "none" } },
       };
     },

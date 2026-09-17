@@ -267,7 +267,10 @@ func TestControlHTTPTerminalMutationReplayRebindsCorrelationWithoutDelivery(t *t
 		"version": protocol.CurrentVersion, "id": first.Correlation.RequestID,
 		"session": first.Correlation.SessionID, "nonce": first.Correlation.Nonce,
 		"delivery_id": first.Correlation.DeliveryID, "operation_id": first.Correlation.OperationID,
-		"ok": true, "result": map[string]any{"marker": "cached"},
+		"ok": true, "result": map[string]any{
+			"success": true, "scope": "range", "sheet": "Sheet1", "affected_range": "A1",
+			"summary": "Updated Sheet1!A1", "restore_supported": false, "marker": "cached",
+		},
 		"execution_state": relay.ExecutionSucceeded, "mutation_outcome": relay.MutationApplied,
 		"recovery": recovery, "retry_safe": false,
 	})

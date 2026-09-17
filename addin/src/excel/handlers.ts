@@ -310,20 +310,24 @@ export function createSetRangeHandler(
         },
       );
     }
-    const response = {
+    const response = validatedWriteResult({
       success: true,
       workbook: result.workbook,
       sheet: result.sheet,
       sheet_id: result.sheetId,
+      scope: "range",
       affected_range: result.address,
       summary: setRangeSummary(result, input.format !== undefined),
+      restore_supported: true,
+      restore_token: prepared.restoreToken,
+      undo_tool: "restore_operation",
       after: {
         address: result.after.address,
         row_count: result.after.rowCount,
         column_count: result.after.columnCount,
         values: result.after.values,
       },
-    };
+    });
     assertValid("set_range result", validateSchema("set_range_result", response));
     return {
       result: response,
@@ -525,9 +529,17 @@ export function createModifySheetHandler(adapter: SheetAdapter): CommandHandler 
   };
 }
 
-function appliedSheetResult(result: Record<string, unknown>) {
+function appliedSheetResult(
+  result: Record<string, unknown> & { readonly sheet: string; readonly summary: string },
+) {
+  const response = validatedWriteResult({
+    ...result,
+    scope: "sheet",
+    affected_object: result.sheet,
+    restore_supported: false,
+  });
   return {
-    result,
+    result: response,
     mutation: {
       outcome: "applied" as const,
       recovery: { state: "unavailable" as const, reason: "recovery_not_supported" },
@@ -771,17 +783,20 @@ function appliedStructureResult(
   },
   details: Record<string, unknown>,
 ) {
+  const response = validatedWriteResult({
+    success: true,
+    action,
+    workbook: result.workbook,
+    sheet: result.sheet,
+    sheet_id: result.sheetId,
+    scope: "range",
+    affected_range: result.address,
+    ...details,
+    summary: `${structureActionPastTense(action)} ${result.address} on '${result.sheet}'`,
+    restore_supported: false,
+  });
   return {
-    result: {
-      success: true,
-      action,
-      workbook: result.workbook,
-      sheet: result.sheet,
-      sheet_id: result.sheetId,
-      affected_range: result.address,
-      ...details,
-      summary: `${structureActionPastTense(action)} ${result.address} on '${result.sheet}'`,
-    },
+    result: response,
     mutation: {
       outcome: "applied" as const,
       recovery: { state: "unavailable" as const, reason: "recovery_not_supported" },
@@ -858,7 +873,7 @@ export function createRecalculateHandler(adapter: WorkbookAdapter): CommandHandl
       }
       throw error;
     }
-    const response = {
+    const response = validatedWriteResult({
       success: true,
       workbook: result.workbook,
       scope: "workbook",
@@ -868,7 +883,8 @@ export function createRecalculateHandler(adapter: WorkbookAdapter): CommandHandl
         result.mode === "full"
           ? `Fully recalculated ${result.workbook} across ${result.sheetCount} sheets`
           : `Recalculated ${result.workbook} across ${result.sheetCount} sheets`,
-    };
+      restore_supported: false,
+    });
     assertValid("recalculate result", validateSchema("recalculate_result", response));
     return {
       result: response,
@@ -920,26 +936,31 @@ export function createCopyRangeIntegrationHandler(adapter: WorkbookAdapter): Com
       throw error;
     }
 
-    return {
-      result: {
-        success: true,
-        workbook: result.workbook,
-        mode: result.mode,
-        source: {
-          sheet: result.source.sheet,
-          sheet_id: result.source.sheetId,
-          address: result.source.address,
-        },
-        destination: {
-          sheet: result.destination.sheet,
-          sheet_id: result.destination.sheetId,
-          address: result.destination.address,
-          row_count: result.destination.rowCount,
-          column_count: result.destination.columnCount,
-          values: result.destination.values,
-        },
-        summary: `Copied ${result.source.sheet}!${result.source.address} to ${result.destination.sheet}!${result.destination.address}`,
+    const response = validatedWriteResult({
+      success: true,
+      workbook: result.workbook,
+      scope: "range",
+      sheet: result.destination.sheet,
+      affected_range: result.destination.address,
+      mode: result.mode,
+      source: {
+        sheet: result.source.sheet,
+        sheet_id: result.source.sheetId,
+        address: result.source.address,
       },
+      destination: {
+        sheet: result.destination.sheet,
+        sheet_id: result.destination.sheetId,
+        address: result.destination.address,
+        row_count: result.destination.rowCount,
+        column_count: result.destination.columnCount,
+        values: result.destination.values,
+      },
+      summary: `Copied ${result.source.sheet}!${result.source.address} to ${result.destination.sheet}!${result.destination.address}`,
+      restore_supported: false,
+    });
+    return {
+      result: response,
       mutation: {
         outcome: "applied",
         recovery: { state: "unavailable", reason: "recovery_not_supported" },
@@ -967,8 +988,19 @@ export function createRestoreOperationHandler(restorer: SetRangeRestorer): Comma
         connectionId,
         restoreToken,
       });
+      const response = validatedWriteResult({
+        success: true,
+        restored: true,
+        snapshot_id: result.snapshotId,
+        sheet_id: result.sheetId,
+        scope: "range",
+        affected_range: result.address,
+        summary: `Restored ${result.address} on sheet ${result.sheetId}`,
+        restore_supported: false,
+        ...(result.cleanupPending === true ? { cleanup_pending: true } : {}),
+      });
       return {
-        result,
+        result: response,
         mutation: {
           outcome: "applied",
           recovery: { state: "restored", snapshot_id: result.snapshotId },
@@ -988,6 +1020,11 @@ export function createRestoreOperationHandler(restorer: SetRangeRestorer): Comma
       throw error;
     }
   };
+}
+
+function validatedWriteResult<T extends Record<string, unknown>>(result: T): T {
+  assertValid("write result safety", validateSchema("write_result_safety", result));
+  return result;
 }
 
 function requiredString(value: unknown, name: string): string {

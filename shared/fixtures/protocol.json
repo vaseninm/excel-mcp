@@ -236,8 +236,12 @@
       "workbook": "Book.xlsx",
       "sheet": "Revenue",
       "sheet_id": "{00000000-0000-0000-0000-000000000001}",
+      "scope": "range",
       "affected_range": "B10",
       "summary": "Updated B10: 1 formula cells",
+      "restore_supported": true,
+      "restore_token": "restore-v1.payload.signature",
+      "undo_tool": "restore_operation",
       "after": {
         "address": "B10",
         "row_count": 1,
@@ -259,7 +263,11 @@
       "workbook": "Book.xlsx",
       "sheet": "Revenue",
       "sheet_id": "sheet-a",
+      "scope": "range",
       "affected_range": "B10",
+      "restore_supported": true,
+      "restore_token": "restore-v1.payload.signature",
+      "undo_tool": "restore_operation",
       "after": {
         "address": "B10",
         "row_count": 1,
@@ -564,7 +572,8 @@
       "scope": "workbook",
       "mode": "full",
       "sheet_count": 3,
-      "summary": "Fully recalculated Book.xlsx across 3 sheets"
+      "summary": "Fully recalculated Book.xlsx across 3 sheets",
+      "restore_supported": false
     }
   },
   {
@@ -577,7 +586,76 @@
       "scope": "application",
       "mode": "full",
       "sheet_count": 3,
-      "summary": "Recalculated every open workbook"
+      "summary": "Recalculated every open workbook",
+      "restore_supported": false
+    }
+  },
+  {
+    "name": "write safety accepts a reversible range result",
+    "schema": "write_result_safety",
+    "valid": true,
+    "data": {
+      "success": true,
+      "scope": "range",
+      "sheet": "Revenue",
+      "affected_range": "B10",
+      "summary": "Updated B10",
+      "restore_supported": true,
+      "restore_token": "restore-v1.payload.signature",
+      "undo_tool": "restore_operation"
+    }
+  },
+  {
+    "name": "write safety requires a token for reversible results",
+    "schema": "write_result_safety",
+    "valid": false,
+    "data": {
+      "success": true,
+      "scope": "range",
+      "sheet": "Revenue",
+      "affected_range": "B10",
+      "summary": "Updated B10",
+      "restore_supported": true,
+      "undo_tool": "restore_operation"
+    }
+  },
+  {
+    "name": "write safety accepts an unavailable restore result",
+    "schema": "write_result_safety",
+    "valid": true,
+    "data": {
+      "success": true,
+      "scope": "sheet",
+      "sheet": "Revenue",
+      "affected_object": "Revenue",
+      "summary": "Deleted sheet Revenue",
+      "restore_supported": false
+    }
+  },
+  {
+    "name": "write safety forbids tokens when restore is unavailable",
+    "schema": "write_result_safety",
+    "valid": false,
+    "data": {
+      "success": true,
+      "scope": "sheet",
+      "sheet": "Revenue",
+      "affected_object": "Revenue",
+      "summary": "Deleted sheet Revenue",
+      "restore_supported": false,
+      "restore_token": "restore-v1.payload.signature"
+    }
+  },
+  {
+    "name": "write safety requires a range target",
+    "schema": "write_result_safety",
+    "valid": false,
+    "data": {
+      "success": true,
+      "scope": "range",
+      "sheet": "Revenue",
+      "summary": "Updated an unspecified range",
+      "restore_supported": false
     }
   },
   {
@@ -1899,11 +1977,14 @@
       "delivery_id": "delivery-a",
       "ok": true,
       "result": {
-        "values": [
-          [
-            1
-          ]
-        ]
+        "success": true,
+        "scope": "range",
+        "sheet": "Revenue",
+        "affected_range": "B10",
+        "summary": "Updated Revenue!B10",
+        "restore_supported": true,
+        "restore_token": "signed-restore",
+        "undo_tool": "restore_operation"
       },
       "operation_id": "op-a",
       "execution_state": "succeeded",
