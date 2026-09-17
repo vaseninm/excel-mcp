@@ -454,8 +454,7 @@
             "required": ["edge", "style", "color", "weight"]
           }
         }
-      },
-      "minProperties": 1
+      }
     },
     "recovery_snapshot_registration": {
       "type": "object",

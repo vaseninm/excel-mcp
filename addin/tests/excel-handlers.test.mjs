@@ -790,7 +790,7 @@ test("integration-only copy handler rejects malformed requests before the adapte
   assert.equal(fake.calls.length, 0);
 });
 
-test("minimal set handler accepts number formats but still refuses richer formatting", async () => {
+test("set handler sends rich formatting through snapshot-backed recovery", async () => {
   const fake = fakeAdapter();
   const snapshots = fakeRecovery();
   const handler = createSetRangeHandler(fake.adapter, snapshots.recovery);
@@ -809,21 +809,41 @@ test("minimal set handler accepts number formats but still refuses richer format
     { sheet: "Data", range: "A1", values: [[1]], numberFormats: [["0"]] },
   ]);
 
-  await assert.rejects(
-    () =>
-      handler({
-        args: { sheet: "Data", range: "A1", values: [[1]], format: { fill: "#fff" } },
-        operationId: "op-2",
-        session: "session-a",
-        tool: "set_range",
-        requestId: "request-2",
-        nonce: "nonce-2",
-        deliveryId: "delivery-2",
-        connectionId: "addin-1",
-      }),
-    (error) => error.code === "API_NOT_SUPPORTED" && error.mutationOutcome === "not_applied",
-  );
-  assert.equal(fake.calls.length, 1);
+  await handler({
+    args: {
+      sheet: "Data",
+      range: "A1",
+      values: [[1]],
+      format: { fill: "#fff", font: { bold: true }, autofit_columns: true },
+    },
+    operationId: "op-2",
+    session: "session-a",
+    tool: "set_range",
+    requestId: "request-2",
+    nonce: "nonce-2",
+    deliveryId: "delivery-2",
+    connectionId: "addin-1",
+  });
+  assert.deepEqual(fake.calls[1], [
+    "set",
+    {
+      sheet: "Data",
+      range: "A1",
+      values: [[1]],
+      format: { fill: "#fff", font: { bold: true }, autofit_columns: true },
+    },
+  ]);
+  assert.deepEqual(snapshots.calls.at(-2), [
+    "prepare",
+    "op-2",
+    "addin-1",
+    {
+      sheet: "Data",
+      range: "A1",
+      values: [[1]],
+      format: { fill: "#fff", font: { bold: true }, autofit_columns: true },
+    },
+  ]);
 });
 
 test("set handler accepts number-format-only writes and validates every matrix before recovery", async () => {

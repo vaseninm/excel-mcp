@@ -339,31 +339,34 @@ test("coordinator rejects a host digest mismatch before mutation can begin", asy
 
 function fakeRecoveryExcel() {
   const border = (style, color, weight) => ({ style, color, weight, load() {} });
-  const cellFormat = (overrides = {}) => ({
-    font: {
-      name: "Aptos",
-      size: 11,
-      bold: false,
-      italic: true,
-      underline: "None",
-      color: "#112233",
-      load() {},
-    },
-    fill: { color: "#F0F0F0", load() {} },
-    horizontalAlignment: "Left",
-    verticalAlignment: "Bottom",
-    wrapText: false,
-    borders: {
-      getItem(edge) {
-        return {
-          EdgeTop: border("Continuous", "#445566", "Thin"),
-          InsideVertical: border("Dash", "#778899", "Medium"),
-        }[edge];
+  const cellFormat = (overrides = {}) => {
+    const borderItems = {
+      EdgeTop: border("Continuous", "#445566", "Thin"),
+      EdgeLeft: border("Dash", "#778899", "Medium"),
+    };
+    return {
+      font: {
+        name: "Aptos",
+        size: 11,
+        bold: false,
+        italic: true,
+        underline: "None",
+        color: "#112233",
+        load() {},
       },
-    },
-    load() {},
-    ...overrides,
-  });
+      fill: { color: "#F0F0F0", load() {} },
+      horizontalAlignment: "Left",
+      verticalAlignment: "Bottom",
+      wrapText: false,
+      borders: {
+        getItem(edge) {
+          return borderItems[edge];
+        },
+      },
+      load() {},
+      ...overrides,
+    };
+  };
   const state = {
     recoveryExists: false,
     recoveryVisibility: "Visible",
@@ -525,7 +528,12 @@ function fakeRecoveryExcel() {
           getEntireRow() {
             return {
               format: {
-                rowHeight: target.rowHeights[row],
+                get rowHeight() {
+                  return target.rowHeights[row];
+                },
+                set rowHeight(value) {
+                  target.rowHeights[row] = value;
+                },
                 load() {},
               },
             };
@@ -537,7 +545,12 @@ function fakeRecoveryExcel() {
           getEntireColumn() {
             return {
               format: {
-                columnWidth: target.columnWidths[column],
+                get columnWidth() {
+                  return target.columnWidths[column];
+                },
+                set columnWidth(value) {
+                  target.columnWidths[column] = value;
+                },
                 load() {},
               },
             };
@@ -733,17 +746,214 @@ test("rich formatting snapshot stores the complete requested footprint without c
     horizontal_alignment: "Left",
     vertical_alignment: "Bottom",
     wrap_text: false,
-    borders: [
-      { edge: "top", style: "Continuous", color: "#445566", weight: "Thin" },
-      { edge: "inside_vertical", style: "Dash", color: "#778899", weight: "Medium" },
-    ],
+    borders: [{ edge: "top", style: "Continuous", color: "#445566", weight: "Thin" }],
   });
+  assert.deepEqual(original.formatting[0][1].borders, [
+    { edge: "top", style: "Continuous", color: "#445566", weight: "Thin" },
+    { edge: "left", style: "Dash", color: "#778899", weight: "Medium" },
+  ]);
   assert.deepEqual(original.cells[0], [
     { kind: "string", value: "=literal" },
     { kind: "formula", formula: "=A1+1" },
   ]);
   assert.equal("values" in original, false);
   assert.equal("formulas" in original, false);
+});
+
+test("border-only snapshots keep untouched cells empty and map inside edges to physical cells", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const original = await store.captureAndStore("snapshot-borders", {
+    sheet: "Data",
+    range: "A1:B2",
+    format: {
+      borders: [
+        { edge: "top", style: "continuous" },
+        { edge: "inside_vertical", style: "dash" },
+      ],
+    },
+  });
+  assert.deepEqual(original.formatting, [
+    [
+      { borders: [{ edge: "top", style: "Continuous", color: "#445566", weight: "Thin" }] },
+      {
+        borders: [
+          { edge: "top", style: "Continuous", color: "#445566", weight: "Thin" },
+          { edge: "left", style: "Dash", color: "#778899", weight: "Medium" },
+        ],
+      },
+    ],
+    [{}, { borders: [{ edge: "left", style: "Dash", color: "#778899", weight: "Medium" }] }],
+  ]);
+  assert.deepEqual(decodeSnapshotChunks(encodeSnapshotChunks(original)), original);
+});
+
+test("rich formatting restore reapplies every saved property and whole-axis size", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const original = await store.captureAndStore("snapshot-rich-restore", {
+    sheet: "Data",
+    range: "A1:B2",
+    format: {
+      font: {
+        name: "Courier New",
+        size: 14,
+        bold: true,
+        italic: false,
+        underline: "single",
+        color: "#ABCDEF",
+      },
+      fill: "#010203",
+      number_format: "0.000",
+      horizontal_alignment: "center",
+      vertical_alignment: "top",
+      wrap_text: true,
+      borders: [
+        { edge: "top", style: "continuous" },
+        { edge: "inside_vertical", color: "#FFFFFF" },
+      ],
+      autofit_rows: true,
+      autofit_columns: true,
+    },
+  });
+
+  excel.state.target.numberFormat = [
+    ["0.000", "0.000"],
+    ["0.000", "0.000"],
+  ];
+  for (let row = 0; row < excel.state.target.cellFormats.length; row += 1) {
+    for (let column = 0; column < excel.state.target.cellFormats[row].length; column += 1) {
+      const format = excel.state.target.cellFormats[row][column];
+      Object.assign(format.font, {
+        name: "Courier New",
+        size: 14,
+        bold: true,
+        italic: false,
+        underline: "Single",
+        color: "#ABCDEF",
+      });
+      format.fill.color = "#010203";
+      format.horizontalAlignment = "Center";
+      format.verticalAlignment = "Top";
+      format.wrapText = true;
+      if (row === 0) {
+        Object.assign(format.borders.getItem("EdgeTop"), {
+          style: "Double",
+          color: "#010101",
+          weight: "Thick",
+        });
+      }
+      if (column > 0) {
+        Object.assign(format.borders.getItem("EdgeLeft"), {
+          style: "Dot",
+          color: "#020202",
+          weight: "Hairline",
+        });
+      }
+    }
+  }
+  excel.state.target.rowHeights = [31, 32];
+  excel.state.target.columnWidths = [101, 102];
+  await store.captureBaseline("snapshot-rich-restore", original);
+
+  await store.restore("snapshot-rich-restore", await digestSnapshot(original));
+  assert.deepEqual(excel.state.target.numberFormat, [
+    ["General", "0.00"],
+    ["General", "General"],
+  ]);
+  assert.deepEqual(excel.state.target.rowHeights, [17, 23]);
+  assert.deepEqual(excel.state.target.columnWidths, [64, 91]);
+  for (let row = 0; row < excel.state.target.cellFormats.length; row += 1) {
+    for (let column = 0; column < excel.state.target.cellFormats[row].length; column += 1) {
+      const format = excel.state.target.cellFormats[row][column];
+      assert.deepEqual(
+        {
+          name: format.font.name,
+          size: format.font.size,
+          bold: format.font.bold,
+          italic: format.font.italic,
+          underline: format.font.underline,
+          color: format.font.color,
+          fill: format.fill.color,
+          horizontalAlignment: format.horizontalAlignment,
+          verticalAlignment: format.verticalAlignment,
+          wrapText: format.wrapText,
+        },
+        {
+          name: "Aptos",
+          size: 11,
+          bold: false,
+          italic: true,
+          underline: "None",
+          color: "#112233",
+          fill: "#F0F0F0",
+          horizontalAlignment: "Left",
+          verticalAlignment: "Bottom",
+          wrapText: false,
+        },
+      );
+      if (row === 0) {
+        assert.deepEqual(
+          { ...format.borders.getItem("EdgeTop"), load: undefined },
+          { style: "Continuous", color: "#445566", weight: "Thin", load: undefined },
+        );
+      }
+      if (column > 0) {
+        assert.deepEqual(
+          { ...format.borders.getItem("EdgeLeft"), load: undefined },
+          { style: "Dash", color: "#778899", weight: "Medium", load: undefined },
+        );
+      }
+    }
+  }
+});
+
+test("restore leaves formatting outside the write footprint untouched", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const original = await store.captureAndStore("snapshot-bold-only", {
+    sheet: "Data",
+    range: "A1:B2",
+    format: { font: { bold: true } },
+  });
+  for (const row of excel.state.target.cellFormats) {
+    for (const format of row) format.font.bold = true;
+  }
+  await store.captureBaseline("snapshot-bold-only", original);
+
+  excel.state.target.cellFormats[0][0].fill.color = "#DEADBE";
+  excel.state.target.cellFormats[0][0].font.italic = false;
+  await store.restore("snapshot-bold-only", await digestSnapshot(original));
+
+  assert.equal(excel.state.target.cellFormats[0][0].font.bold, false);
+  assert.equal(excel.state.target.cellFormats[0][0].fill.color, "#DEADBE");
+  assert.equal(excel.state.target.cellFormats[0][0].font.italic, false);
+});
+
+test("restore rejects a later change inside the formatting footprint and retains the snapshot", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const original = await store.captureAndStore("snapshot-fill-conflict", {
+    sheet: "Data",
+    range: "A1:B2",
+    format: { fill: "#010203" },
+  });
+  for (const row of excel.state.target.cellFormats) {
+    for (const format of row) format.fill.color = "#010203";
+  }
+  await store.captureBaseline("snapshot-fill-conflict", original);
+  excel.state.target.cellFormats[0][0].fill.color = "#AABBCC";
+
+  await assert.rejects(
+    () =>
+      digestSnapshot(original).then((digest) => store.restore("snapshot-fill-conflict", digest)),
+    RestoreConflictError,
+  );
+  assert.equal(excel.state.target.cellFormats[0][0].fill.color, "#AABBCC");
+  assert.equal(
+    excel.state.recoveryRows.slice(1).some((row) => row[0] === "snapshot-fill-conflict"),
+    true,
+  );
 });
 
 test("rich snapshot includes only requested properties and rejects dimension drift", () => {
@@ -850,6 +1060,53 @@ test("host-verified restorer authorizes, restores, commits and only then cleans 
     address: "B10",
     restored: true,
   });
+});
+
+test("host-verified restorer never deletes a snapshot before the durable restored commit", async () => {
+  const events = [];
+  const restorer = new HostVerifiedSetRangeRestorer({
+    store: {
+      async restore() {
+        events.push("restore");
+        return { snapshotId: "snapshot-1", sheetId: "sheet-1", address: "A1", restored: true };
+      },
+      async deleteSnapshot() {
+        events.push("delete");
+      },
+    },
+    client: {
+      async authorizeRecoveryRestore() {
+        events.push("authorize");
+        return {
+          version: "1.0.0",
+          source_operation_id: "operation-source",
+          operation_kind: "set_range",
+          snapshot_id: "snapshot-1",
+          snapshot_digest: "a".repeat(64),
+          footprint_digest: "b".repeat(64),
+          baseline_digest: "c".repeat(64),
+        };
+      },
+      async markRecoveryRestored() {
+        events.push("mark");
+        throw new Error("durable commit failed");
+      },
+    },
+  });
+  await assert.rejects(
+    () =>
+      restorer.restore({
+        id: "request-restore",
+        session: "session-a",
+        nonce: "nonce-restore",
+        deliveryId: "delivery-restore",
+        operationId: "operation-restore",
+        connectionId: "addin-1",
+        restoreToken: "restore-v1.payload.signature",
+      }),
+    /durable commit failed/,
+  );
+  assert.deepEqual(events, ["authorize", "restore", "mark"]);
 });
 
 test("Office recovery store preserves snapshot rows when baseline conflicts", async () => {

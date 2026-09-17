@@ -148,7 +148,13 @@ function loadSnapshotFormatting(
             ...(footprint.wrap_text ? ["wrapText"] : []),
           ];
           if (rangeProperties.length > 0) format.load(rangeProperties.join(","));
-          const borders = (footprint.borders ?? []).map((edge) => {
+          const borders = snapshotBorderEdges(
+            footprint.borders ?? [],
+            row,
+            column,
+            range.rowCount,
+            range.columnCount,
+          ).map((edge) => {
             const border = format.borders.getItem(nativeBorderEdges[edge] as Excel.BorderIndex);
             border.load("style,color,weight");
             return { edge, border };
@@ -176,6 +182,46 @@ function loadSnapshotFormatting(
     ...(rowFormats === undefined ? {} : { rowFormats }),
     ...(columnFormats === undefined ? {} : { columnFormats }),
   };
+}
+
+function snapshotBorderEdges(
+  requested: readonly SnapshotBorderEdge[],
+  row: number,
+  column: number,
+  rowCount: number,
+  columnCount: number,
+): SnapshotBorderEdge[] {
+  const edges: SnapshotBorderEdge[] = [];
+  const add = (edge: SnapshotBorderEdge): void => {
+    if (!edges.includes(edge)) edges.push(edge);
+  };
+  for (const edge of requested) {
+    switch (edge) {
+      case "top":
+        if (row === 0) add("top");
+        break;
+      case "bottom":
+        if (row === rowCount - 1) add("bottom");
+        break;
+      case "left":
+        if (column === 0) add("left");
+        break;
+      case "right":
+        if (column === columnCount - 1) add("right");
+        break;
+      case "inside_horizontal":
+        if (row > 0) add("top");
+        break;
+      case "inside_vertical":
+        if (column > 0) add("left");
+        break;
+      case "diagonal_down":
+      case "diagonal_up":
+        add(edge);
+        break;
+    }
+  }
+  return edges;
 }
 
 class RestoreHostError extends Error {
@@ -460,6 +506,7 @@ export class OfficeRecoveryStore {
   }
 
   async #apply(snapshot: SetRangeSnapshot): Promise<void> {
+    validateSnapshotDimensions(snapshot);
     await this.#run(async (context) => {
       const worksheet = context.workbook.worksheets.getItem(snapshot.sheet_id);
       const range = worksheet.getRange(snapshot.address);
@@ -477,6 +524,23 @@ export class OfficeRecoveryStore {
       }
       if (snapshot.footprint.number_format)
         range.numberFormat = cloneStringMatrix(snapshot.number_formats);
+      if (snapshot.formatting !== undefined) {
+        for (let row = 0; row < snapshot.row_count; row += 1) {
+          for (let column = 0; column < snapshot.column_count; column += 1) {
+            const saved = snapshot.formatting[row]?.[column];
+            if (!saved) throw new Error("Recovery formatting cell is missing");
+            applySnapshotCellFormat(range.getCell(row, column).format, saved, snapshot.footprint);
+          }
+        }
+      }
+      for (let row = 0; row < (snapshot.row_heights?.length ?? 0); row += 1) {
+        range.getRow(row).getEntireRow().format.rowHeight = snapshot.row_heights?.[row] as number;
+      }
+      for (let column = 0; column < (snapshot.column_widths?.length ?? 0); column += 1) {
+        range.getColumn(column).getEntireColumn().format.columnWidth = snapshot.column_widths?.[
+          column
+        ] as number;
+      }
       await context.sync();
     });
   }
@@ -670,7 +734,7 @@ function snapshotCellFormat(
     ...(footprint.wrap_text
       ? { wrap_text: requiredBoolean(loaded.format.wrapText, "wrap text") }
       : {}),
-    ...(footprint.borders === undefined
+    ...(loaded.borders.length === 0
       ? {}
       : {
           borders: loaded.borders.map(({ edge, border }) => ({
@@ -682,6 +746,61 @@ function snapshotCellFormat(
         }),
   } as SnapshotCellFormat;
   return snapshot;
+}
+
+function applySnapshotCellFormat(
+  target: Excel.RangeFormat,
+  saved: SnapshotCellFormat,
+  footprint: SnapshotFootprint,
+): void {
+  for (const property of footprint.font ?? []) {
+    const value = saved.font?.[property];
+    switch (property) {
+      case "name":
+        target.font.name = requiredString(value, `font.${property}`);
+        break;
+      case "size":
+        target.font.size = requiredFiniteNumber(value, `font.${property}`);
+        break;
+      case "bold":
+        target.font.bold = requiredBoolean(value, `font.${property}`);
+        break;
+      case "italic":
+        target.font.italic = requiredBoolean(value, `font.${property}`);
+        break;
+      case "underline":
+        target.font.underline = requiredString(
+          value,
+          `font.${property}`,
+        ) as Excel.RangeUnderlineStyle;
+        break;
+      case "color":
+        target.font.color = requiredString(value, `font.${property}`);
+        break;
+    }
+  }
+  if (footprint.fill) target.fill.color = requiredString(saved.fill, "fill color");
+  if (footprint.horizontal_alignment) {
+    target.horizontalAlignment = requiredString(
+      saved.horizontal_alignment,
+      "horizontal alignment",
+    ) as Excel.HorizontalAlignment;
+  }
+  if (footprint.vertical_alignment) {
+    target.verticalAlignment = requiredString(
+      saved.vertical_alignment,
+      "vertical alignment",
+    ) as Excel.VerticalAlignment;
+  }
+  if (footprint.wrap_text) target.wrapText = requiredBoolean(saved.wrap_text, "wrap text");
+  for (const savedBorder of saved.borders ?? []) {
+    const targetBorder = target.borders.getItem(
+      nativeBorderEdges[savedBorder.edge] as Excel.BorderIndex,
+    );
+    targetBorder.style = savedBorder.style as Excel.BorderLineStyle;
+    targetBorder.color = savedBorder.color;
+    targetBorder.weight = savedBorder.weight as Excel.BorderWeight;
+  }
 }
 
 function requiredString(value: unknown, name: string): string {
@@ -824,6 +943,18 @@ function validateSnapshotDimensions(snapshot: SetRangeSnapshot): void {
       "Recovery formatting matrix does not match its footprint",
     );
   }
+  for (let row = 0; row < (snapshot.formatting?.length ?? 0); row += 1) {
+    for (let column = 0; column < (snapshot.formatting?.[row]?.length ?? 0); column += 1) {
+      validateSnapshotCellFootprint(
+        snapshot.formatting?.[row]?.[column] as SnapshotCellFormat,
+        snapshot.footprint,
+        row,
+        column,
+        snapshot.row_count,
+        snapshot.column_count,
+      );
+    }
+  }
   if (
     (snapshot.footprint.row_height === true) !== (snapshot.row_heights !== undefined) ||
     (snapshot.row_heights !== undefined && snapshot.row_heights.length !== snapshot.row_count)
@@ -839,6 +970,43 @@ function validateSnapshotDimensions(snapshot: SetRangeSnapshot): void {
   }
 }
 
+function validateSnapshotCellFootprint(
+  cell: SnapshotCellFormat,
+  footprint: SnapshotFootprint,
+  row: number,
+  column: number,
+  rowCount: number,
+  columnCount: number,
+): void {
+  const actualFont = cell.font === undefined ? [] : Object.keys(cell.font).sort();
+  const expectedFont = [...(footprint.font ?? [])].sort();
+  if (JSON.stringify(actualFont) !== JSON.stringify(expectedFont)) {
+    throw new ExcelAdapterCapabilityError("Recovery font does not match its footprint");
+  }
+  const propertyPresence: readonly [keyof SnapshotCellFormat, boolean][] = [
+    ["fill", footprint.fill === true],
+    ["horizontal_alignment", footprint.horizontal_alignment === true],
+    ["vertical_alignment", footprint.vertical_alignment === true],
+    ["wrap_text", footprint.wrap_text === true],
+  ];
+  for (const [property, expected] of propertyPresence) {
+    if (Object.hasOwn(cell, property) !== expected) {
+      throw new ExcelAdapterCapabilityError(`Recovery ${property} does not match its footprint`);
+    }
+  }
+  const actualBorders = cell.borders?.map((border) => border.edge) ?? [];
+  const expectedBorders = snapshotBorderEdges(
+    footprint.borders ?? [],
+    row,
+    column,
+    rowCount,
+    columnCount,
+  );
+  if (JSON.stringify(actualBorders) !== JSON.stringify(expectedBorders)) {
+    throw new ExcelAdapterCapabilityError("Recovery borders do not match their footprint");
+  }
+}
+
 export function sameSnapshotFootprint(left: SetRangeSnapshot, right: SetRangeSnapshot): boolean {
   if (
     left.sheet_id !== right.sheet_id ||
@@ -848,12 +1016,31 @@ export function sameSnapshotFootprint(left: SetRangeSnapshot, right: SetRangeSna
   ) {
     return false;
   }
+  if (canonicalJSONValue(left.footprint) !== canonicalJSONValue(right.footprint)) return false;
   if (right.footprint.contents && JSON.stringify(left.cells) !== JSON.stringify(right.cells)) {
     return false;
   }
+  if (
+    right.footprint.number_format &&
+    JSON.stringify(left.number_formats) !== JSON.stringify(right.number_formats)
+  ) {
+    return false;
+  }
+  if (
+    right.formatting !== undefined &&
+    JSON.stringify(left.formatting) !== JSON.stringify(right.formatting)
+  ) {
+    return false;
+  }
+  if (
+    right.footprint.row_height &&
+    JSON.stringify(left.row_heights) !== JSON.stringify(right.row_heights)
+  ) {
+    return false;
+  }
   return (
-    !right.footprint.number_format ||
-    JSON.stringify(left.number_formats) === JSON.stringify(right.number_formats)
+    !right.footprint.column_width ||
+    JSON.stringify(left.column_widths) === JSON.stringify(right.column_widths)
   );
 }
 

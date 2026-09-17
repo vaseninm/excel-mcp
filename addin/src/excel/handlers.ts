@@ -198,11 +198,7 @@ export function createReadHandlers(
   };
 }
 
-/**
- * Formula-safe write handler for the G1 slice. It deliberately stays separate
- * from createReadHandlers so production cannot publish it before snapshot and
- * recovery tasks 6.7-6.8 are complete.
- */
+/** Formula-safe write handler with snapshot-backed recovery for its full footprint. */
 export function createSetRangeHandler(
   adapter: WorkbookAdapter,
   recovery: SetRangeRecovery,
@@ -212,13 +208,6 @@ export function createSetRangeHandler(
     if (!operationId) {
       throw notApplied("INVALID_ARGUMENTS", "set_range requires an operation id");
     }
-    if (args.format !== undefined) {
-      throw notApplied(
-        "API_NOT_SUPPORTED",
-        "The minimal set_range handler supports contents and number formats only",
-      );
-    }
-
     const input: SetRangeInput = {
       sheet: requiredString(args.sheet, "sheet"),
       range: requiredString(args.range, "range"),
@@ -227,6 +216,7 @@ export function createSetRangeHandler(
       ...(args.number_formats === undefined
         ? {}
         : { numberFormats: args.number_formats as NumberFormatMatrix }),
+      ...(args.format === undefined ? {} : { format: args.format as SetRangeInput["format"] }),
     };
     try {
       validateSetRangeInput(input);
@@ -326,7 +316,7 @@ export function createSetRangeHandler(
       sheet: result.sheet,
       sheet_id: result.sheetId,
       affected_range: result.address,
-      summary: setRangeSummary(result),
+      summary: setRangeSummary(result, input.format !== undefined),
       after: {
         address: result.after.address,
         row_count: result.after.rowCount,
@@ -399,13 +389,17 @@ function modifyObjectType(value: unknown): ModifyObjectType {
   throw notApplied("INVALID_ARGUMENTS", "modify_object object_type is not supported");
 }
 
-function setRangeSummary(result: Awaited<ReturnType<WorkbookAdapter["setRange"]>>): string {
+function setRangeSummary(
+  result: Awaited<ReturnType<WorkbookAdapter["setRange"]>>,
+  formatted: boolean,
+): string {
   const changes: string[] = [];
   if (result.valueCells > 0) changes.push(`${result.valueCells} value cells`);
   if (result.formulaCells > 0) changes.push(`${result.formulaCells} formula cells`);
   if (result.numberFormatCells > 0) {
     changes.push(`${result.numberFormatCells} number-format cells`);
   }
+  if (formatted) changes.push("formatting");
   return `Updated ${result.address}: ${changes.join(", ")}`;
 }
 
