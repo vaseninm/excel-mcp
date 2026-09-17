@@ -6,6 +6,10 @@ import {
   ExcelSheetNotFoundError,
 } from "./errors";
 import {
+  OfficeConditionalFormatObjectAdapter,
+  OfficeDataValidationObjectAdapter,
+} from "./format-validation-object-adapters";
+import {
   createUnavailableObjectAdapters,
   type ModifyObjectInput,
   type ObjectAdapterResult,
@@ -383,6 +387,8 @@ export function createOfficeObjectAdapters(): ObjectAdapters {
     ...createUnavailableObjectAdapters(),
     table: new OfficeTableObjectAdapter(),
     named_range: new OfficeNamedRangeObjectAdapter(),
+    conditional_format: new OfficeConditionalFormatObjectAdapter(),
+    data_validation: new OfficeDataValidationObjectAdapter(),
   };
 }
 

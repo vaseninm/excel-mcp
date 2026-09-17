@@ -285,7 +285,7 @@ export type ToolModifyStructure = {
   range?: Range;
 };
 /**
- * Operate on a supported object capability. Chart update handles source/type/title/position/size; pivot update handles source. Availability and type-specific rule settings validated by adapter before execution.
+ * Operate on a supported object capability. Conditional formats return a native ID in affected_object; use it as name for update/delete. Data validation returns its qualified range as affected_object; use it as name for update/delete. Chart update handles source/type/title/position/size; pivot update handles source. Availability and type-specific rule settings are validated by the adapter before execution.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
  * via the `definition` "tool_modify_object".
@@ -880,7 +880,7 @@ export interface ToolCopyRange {
   mode?: "all" | "values" | "formulas" | "formats";
 }
 /**
- * Type-specific JSON settings for conditional formatting or data validation, validated by the capability adapter before execution. No executable callbacks or host objects.
+ * Type-specific settings validated by the capability adapter. Conditional format MVP accepts {type:'custom',formula} or {type:'cell_value',operator,formula1,formula2?}. Data validation MVP accepts list {type:'list',source,in_cell_dropdown?,ignore_blanks?}, custom {type:'custom',formula,ignore_blanks?}, or numeric/text-length {type:'whole_number'|'decimal'|'text_length',operator,formula1,formula2?,ignore_blanks?}. No callbacks or host objects.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
  * via the `definition` "object_rule".
