@@ -21,7 +21,12 @@ import {
   type RangePaginationBackend,
   readRangePage,
 } from "./range-pagination";
-import { RestoreConflictError, type SetRangeRecovery, type SetRangeRestorer } from "./rollback";
+import {
+  RestoreConflictError,
+  type SetRangeRecovery,
+  type SetRangeRestorer,
+  type UnsupportedSnapshotStateError,
+} from "./rollback";
 import type { SheetAdapter } from "./sheets";
 import {
   type ColumnStructureInput,
@@ -230,6 +235,18 @@ export function createSetRangeHandler(
     const target = parseRangeAddress(input.range);
     const cellCount = target.rowCount * target.columnCount;
     if (cellCount > largeOverwriteCellThreshold && args.force !== true) {
+      let restoreSupported = true;
+      let limitation: UnsupportedSnapshotStateError | undefined;
+      try {
+        await recovery.validateSnapshot(input);
+      } catch (error) {
+        if (isUnsupportedSnapshotState(error)) {
+          restoreSupported = false;
+          limitation = error;
+        } else {
+          throw snapshotValidationFailure(error);
+        }
+      }
       return {
         result: {
           requires_confirmation: true,
@@ -237,8 +254,8 @@ export function createSetRangeHandler(
           scope: "range",
           sheet: input.sheet,
           affected_range: target.address,
-          summary: `Overwrite ${cellCount} cells in ${input.sheet}!${target.address}`,
-          restore_supported: true,
+          summary: previewSetRangeSummary(input.sheet, target.address, cellCount, limitation),
+          restore_supported: restoreSupported,
         },
       };
     }
@@ -247,6 +264,22 @@ export function createSetRangeHandler(
     try {
       prepared = await recovery.prepare(context, input);
     } catch (error) {
+      if (isUnsupportedSnapshotState(error)) {
+        if (args.force !== true) {
+          return {
+            result: {
+              requires_confirmation: true,
+              session: context.session,
+              scope: "range",
+              sheet: input.sheet,
+              affected_range: target.address,
+              summary: previewSetRangeSummary(input.sheet, target.address, cellCount, error),
+              restore_supported: false,
+            },
+          };
+        }
+        return executeSetRangeWithoutRecovery(adapter, input, error);
+      }
       if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
         throw notApplied("INVALID_ARGUMENTS", error.message);
       }
@@ -334,6 +367,79 @@ export function createSetRangeHandler(
       mutation: { outcome: "applied", recovery: readyRecovery(prepared) },
     };
   };
+}
+
+async function executeSetRangeWithoutRecovery(
+  adapter: WorkbookAdapter,
+  input: SetRangeInput,
+  limitation: UnsupportedSnapshotStateError,
+): Promise<Awaited<ReturnType<CommandHandler>>> {
+  let result: Awaited<ReturnType<WorkbookAdapter["setRange"]>>;
+  try {
+    result = await adapter.setRange(input);
+  } catch (error) {
+    throw new NormalizedError("OFFICEJS_ERROR", "The confirmed write failed without recovery", {
+      details: describe(error),
+      mutationOutcome: "unknown",
+      recovery: { state: "unavailable", reason: limitation.reason },
+    });
+  }
+  const response = validatedWriteResult({
+    success: true,
+    workbook: result.workbook,
+    sheet: result.sheet,
+    sheet_id: result.sheetId,
+    scope: "range",
+    affected_range: result.address,
+    summary: `${setRangeSummary(result, input.format !== undefined)}; rollback unavailable`,
+    restore_supported: false,
+    after: {
+      address: result.after.address,
+      row_count: result.after.rowCount,
+      column_count: result.after.columnCount,
+      values: result.after.values,
+    },
+  });
+  assertValid("set_range result", validateSchema("set_range_result", response));
+  return {
+    result: response,
+    mutation: {
+      outcome: "applied",
+      recovery: { state: "unavailable", reason: limitation.reason },
+    },
+  };
+}
+
+function previewSetRangeSummary(
+  sheet: string,
+  address: string,
+  cellCount: number,
+  limitation?: UnsupportedSnapshotStateError,
+): string {
+  const base = `Overwrite ${cellCount} cells in ${sheet}!${address}`;
+  return limitation === undefined ? base : `${base}; rollback unavailable: ${limitation.message}`;
+}
+
+function snapshotValidationFailure(error: unknown): NormalizedError {
+  if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
+    return notApplied("INVALID_ARGUMENTS", error.message);
+  }
+  if (error instanceof ExcelAdapterCapabilityError) {
+    return notApplied(error.code, error.message);
+  }
+  return new NormalizedError("OFFICEJS_ERROR", "Recovery snapshot validation failed", {
+    details: describe(error),
+    mutationOutcome: "not_applied",
+    recovery: { state: "unavailable", reason: "snapshot_validation_failed" },
+  });
+}
+
+function isUnsupportedSnapshotState(error: unknown): error is UnsupportedSnapshotStateError {
+  return (
+    error instanceof Error &&
+    (error as Error & { code?: unknown }).code === "SNAPSHOT_STATE_UNSUPPORTED" &&
+    (error as Error & { reason?: unknown }).reason !== undefined
+  );
 }
 
 /**

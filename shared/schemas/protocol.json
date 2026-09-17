@@ -1299,7 +1299,8 @@
         },
         "force": {
           "type": "boolean",
-          "default": false
+          "default": false,
+          "description": "Confirms a large overwrite or a previewed write whose source state cannot be snapshotted; the latter executes without rollback."
         },
         "sheet": {
           "type": "string",
@@ -1326,7 +1327,7 @@
         "range",
         "operation_id"
       ],
-      "description": "Write supplied properties. Matrices must match the target independently; null formula slots select the corresponding value path and therefore require a values matrix. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: writes of at most 10000 cells execute, while larger targets preview unless force is true.",
+      "description": "Write supplied properties. Matrices must match the target independently; null formula slots select the corresponding value path and therefore require a values matrix. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: writes of at most 10000 cells execute when snapshot validation succeeds, while larger targets and unsupported snapshot states preview unless force is true.",
       "anyOf": [
         {
           "required": [
@@ -4776,7 +4777,7 @@
           "$ref": "#/$defs/set_range_after"
         },
         "restore_supported": {
-          "const": true
+          "type": "boolean"
         },
         "restore_token": {
           "$ref": "#/$defs/token"
@@ -4794,11 +4795,45 @@
         "affected_range",
         "summary",
         "after",
-        "restore_supported",
-        "restore_token",
-        "undo_tool"
+        "restore_supported"
       ],
-      "description": "Verified set_range response with explicit scope and live Excel-computed values."
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "restore_supported": {
+                "const": true
+              }
+            },
+            "required": [
+              "restore_supported"
+            ]
+          },
+          "then": {
+            "required": [
+              "restore_token",
+              "undo_tool"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "restore_token"
+                  ]
+                },
+                {
+                  "required": [
+                    "undo_tool"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "description": "Verified set_range response with explicit scope, live Excel-computed values and an honest rollback capability contract."
     },
     "recalculate_result": {
       "type": "object",

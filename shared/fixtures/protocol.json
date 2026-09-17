@@ -281,6 +281,49 @@
     }
   },
   {
+    "name": "set_range result may confirm an unsupported snapshot write without rollback",
+    "schema": "set_range_result",
+    "valid": true,
+    "data": {
+      "success": true,
+      "workbook": "Book.xlsx",
+      "sheet": "Revenue",
+      "sheet_id": "sheet-a",
+      "scope": "range",
+      "affected_range": "B10",
+      "summary": "Updated B10: 1 value cells; rollback unavailable",
+      "restore_supported": false,
+      "after": {
+        "address": "B10",
+        "row_count": 1,
+        "column_count": 1,
+        "values": [[45]]
+      }
+    }
+  },
+  {
+    "name": "set_range result forbids restore token when rollback is unavailable",
+    "schema": "set_range_result",
+    "valid": false,
+    "data": {
+      "success": true,
+      "workbook": "Book.xlsx",
+      "sheet": "Revenue",
+      "sheet_id": "sheet-a",
+      "scope": "range",
+      "affected_range": "B10",
+      "summary": "Updated B10 without rollback",
+      "restore_supported": false,
+      "restore_token": "restore-v1.payload.signature",
+      "after": {
+        "address": "B10",
+        "row_count": 1,
+        "column_count": 1,
+        "values": [[45]]
+      }
+    }
+  },
+  {
     "name": "copy_range valid input",
     "schema": "tool_copy_range",
     "valid": true,

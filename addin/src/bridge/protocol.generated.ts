@@ -206,7 +206,7 @@ export type ToolGetRange = {
   cursor?: Token;
 };
 /**
- * Write supplied properties. Matrices must match the target independently; null formula slots select the corresponding value path and therefore require a values matrix. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: writes of at most 10000 cells execute, while larger targets preview unless force is true.
+ * Write supplied properties. Matrices must match the target independently; null formula slots select the corresponding value path and therefore require a values matrix. Formulas use native formulas API; literal strings in values remain literal. Requires operation id even when force is false: writes of at most 10000 cells execute when snapshot validation succeeds, while larger targets and unsupported snapshot states preview unless force is true.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
  * via the `definition` "tool_set_range".
@@ -216,6 +216,9 @@ export type ToolSetRange = {
 } & ToolSetRange1 & {
     session?: Identifier;
     operation_id: Identifier;
+    /**
+     * Confirms a large overwrite or a previewed write whose source state cannot be snapshotted; the latter executes without rollback.
+     */
     force?: boolean;
     sheet: string;
     range: Range;
@@ -439,6 +442,15 @@ export type FindPage = {
  * via the `definition` "range_page".
  */
 export type RangePage = {
+  [k: string]: unknown | undefined;
+};
+/**
+ * Verified set_range response with explicit scope, live Excel-computed values and an honest rollback capability contract.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "set_range_result".
+ */
+export type SetRangeResult = {
   [k: string]: unknown | undefined;
 };
 /**
@@ -951,25 +963,6 @@ export interface SetRangeAfter {
   row_count: number;
   column_count: number;
   values: Values;
-}
-/**
- * Verified set_range response with explicit scope and live Excel-computed values.
- *
- * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
- * via the `definition` "set_range_result".
- */
-export interface SetRangeResult {
-  success: true;
-  workbook: string;
-  sheet: string;
-  sheet_id: OfficeObjectId;
-  scope: "range";
-  affected_range: Range;
-  summary: string;
-  after: SetRangeAfter;
-  restore_supported: true;
-  restore_token: Token;
-  undo_tool: "restore_operation";
 }
 /**
  * Verified workbook-scoped recalculation response produced by Excel's calculation engine.

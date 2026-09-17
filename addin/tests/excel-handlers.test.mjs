@@ -144,6 +144,9 @@ function fakeRecovery() {
   return {
     calls,
     recovery: {
+      async validateSnapshot(input) {
+        calls.push(["validate", input]);
+      },
       async prepare(context, input) {
         calls.push(["prepare", context.operationId, context.connectionId, input]);
         return prepared;
@@ -546,7 +549,7 @@ test("formula-safe set handler exists for tests but is absent from the read tabl
   });
 });
 
-test("large set_range returns a canonical preview before snapshot or Excel execution", async () => {
+test("large set_range validates snapshot support before a non-mutating preview", async () => {
   const fake = fakeAdapter();
   const snapshots = fakeRecovery();
   const handler = createSetRangeHandler(fake.adapter, snapshots.recovery);
@@ -573,7 +576,107 @@ test("large set_range returns a canonical preview before snapshot or Excel execu
     },
   });
   assert.deepEqual(fake.calls, []);
-  assert.deepEqual(snapshots.calls, []);
+  assert.deepEqual(snapshots.calls, [
+    ["validate", { sheet: "Data", range: "$A$10001:$A$1", values }],
+  ]);
+});
+
+test("unsupported snapshot state previews first and force confirms a write without rollback", async () => {
+  const fake = fakeAdapter();
+  const calls = [];
+  const unsupported = Object.assign(
+    new Error("Merged ranges are outside the minimal rollback boundary"),
+    { code: "SNAPSHOT_STATE_UNSUPPORTED", reason: "merged_range" },
+  );
+  const recovery = {
+    async validateSnapshot() {
+      throw unsupported;
+    },
+    async prepare() {
+      calls.push("prepare");
+      throw unsupported;
+    },
+    async captureBaseline() {
+      assert.fail("a write without rollback must not capture a recovery baseline");
+    },
+  };
+  const handler = createSetRangeHandler(fake.adapter, recovery);
+  const context = {
+    args: { sheet: "Data", range: "A1", values: [[7]] },
+    operationId: "op-unsupported-preview",
+    session: "session-a",
+    tool: "set_range",
+    requestId: "request-unsupported-preview",
+    nonce: "nonce-unsupported-preview",
+    deliveryId: "delivery-unsupported-preview",
+    connectionId: "addin-1",
+  };
+
+  const preview = await handler(context);
+  assert.deepEqual(preview, {
+    result: {
+      requires_confirmation: true,
+      session: "session-a",
+      scope: "range",
+      sheet: "Data",
+      affected_range: "A1",
+      summary:
+        "Overwrite 1 cells in Data!A1; rollback unavailable: Merged ranges are outside the minimal rollback boundary",
+      restore_supported: false,
+    },
+  });
+  assert.deepEqual(fake.calls, []);
+
+  const outcome = await handler({
+    ...context,
+    args: { ...context.args, force: true },
+    operationId: "op-unsupported-force",
+    requestId: "request-unsupported-force",
+    nonce: "nonce-unsupported-force",
+    deliveryId: "delivery-unsupported-force",
+  });
+  assert.deepEqual(fake.calls, [["set", { sheet: "Data", range: "A1", values: [[7]] }]]);
+  assert.deepEqual(calls, ["prepare", "prepare"]);
+  assert.equal(outcome.result.restore_supported, false);
+  assert.equal("restore_token" in outcome.result, false);
+  assert.match(outcome.result.summary, /rollback unavailable/);
+  assert.deepEqual(outcome.mutation, {
+    outcome: "applied",
+    recovery: { state: "unavailable", reason: "merged_range" },
+  });
+});
+
+test("large preview reports unsupported snapshot state without creating recovery storage", async () => {
+  const fake = fakeAdapter();
+  const unsupported = Object.assign(new Error("Spill formulas cannot be restored"), {
+    code: "SNAPSHOT_STATE_UNSUPPORTED",
+    reason: "spill_or_array_formula",
+  });
+  const handler = createSetRangeHandler(fake.adapter, {
+    async validateSnapshot() {
+      throw unsupported;
+    },
+    async prepare() {
+      assert.fail("large preview must not create a snapshot");
+    },
+    async captureBaseline() {
+      assert.fail("large preview must not capture a baseline");
+    },
+  });
+  const values = Array.from({ length: 10_001 }, () => [1]);
+  const outcome = await handler({
+    args: { sheet: "Data", range: "A1:A10001", values },
+    operationId: "op-large-unsupported",
+    session: "session-a",
+    tool: "set_range",
+    requestId: "request-large-unsupported",
+    nonce: "nonce-large-unsupported",
+    deliveryId: "delivery-large-unsupported",
+    connectionId: "addin-1",
+  });
+  assert.equal(outcome.result.restore_supported, false);
+  assert.match(outcome.result.summary, /rollback unavailable/);
+  assert.deepEqual(fake.calls, []);
 });
 
 test("the 10000-cell boundary executes and force confirms a larger overwrite", async () => {
@@ -910,24 +1013,26 @@ test("snapshot preparation failure proves the target write did not start", async
       assert.fail("baseline must not be captured before a write");
     },
   });
-  await assert.rejects(
-    () =>
-      handler({
-        args: { sheet: "Data", range: "A1", values: [[1]] },
-        operationId: "op-1",
-        session: "session-a",
-        tool: "set_range",
-        requestId: "request-1",
-        nonce: "nonce-1",
-        deliveryId: "delivery-1",
-        connectionId: "addin-1",
-      }),
-    (error) =>
-      error.code === "OFFICEJS_ERROR" &&
-      error.mutationOutcome === "not_applied" &&
-      error.recovery?.state === "unavailable" &&
-      error.recovery?.reason === "snapshot_not_registered",
-  );
+  for (const force of [false, true]) {
+    await assert.rejects(
+      () =>
+        handler({
+          args: { sheet: "Data", range: "A1", values: [[1]], force },
+          operationId: `op-${force}`,
+          session: "session-a",
+          tool: "set_range",
+          requestId: `request-${force}`,
+          nonce: `nonce-${force}`,
+          deliveryId: `delivery-${force}`,
+          connectionId: "addin-1",
+        }),
+      (error) =>
+        error.code === "OFFICEJS_ERROR" &&
+        error.mutationOutcome === "not_applied" &&
+        error.recovery?.state === "unavailable" &&
+        error.recovery?.reason === "snapshot_not_registered",
+    );
+  }
   assert.deepEqual(fake.calls, []);
 });
 

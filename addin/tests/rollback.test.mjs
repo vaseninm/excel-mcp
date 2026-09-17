@@ -14,6 +14,7 @@ const {
   snapshotFromLoadedRange,
   OfficeRecoveryStore,
   RestoreConflictError,
+  UnsupportedSnapshotStateError,
 } = await loadBridgeModule("src/excel/rollback.ts");
 
 function snapshot(overrides = {}) {
@@ -1203,7 +1204,7 @@ test("Office recovery store preserves snapshot rows when baseline conflicts", as
   );
 });
 
-test("Office recovery store rejects missing API, spill and merged targets before storage", async () => {
+test("Office recovery store distinguishes unsupported target states from snapshot failures", async () => {
   const excel = fakeRecoveryExcel();
   const unavailable = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => false });
   await assert.rejects(
@@ -1222,9 +1223,25 @@ test("Office recovery store rejects missing API, spill and merged targets before
           [3, 4],
         ],
       }),
-    /Spill/,
+    (error) =>
+      error instanceof UnsupportedSnapshotStateError && error.reason === "spill_or_array_formula",
   );
   excel.state.target.hasSpill = false;
+  excel.state.target.savedAsArray = true;
+  await assert.rejects(
+    () =>
+      store.captureAndStore("snapshot-array", {
+        sheet: "Data",
+        range: "A1:B2",
+        values: [
+          [1, 2],
+          [3, 4],
+        ],
+      }),
+    (error) =>
+      error instanceof UnsupportedSnapshotStateError && error.reason === "spill_or_array_formula",
+  );
+  excel.state.target.savedAsArray = false;
   excel.state.target.merged = true;
   await assert.rejects(
     () =>
@@ -1236,7 +1253,37 @@ test("Office recovery store rejects missing API, spill and merged targets before
           [3, 4],
         ],
       }),
-    /Merged/,
+    (error) => error instanceof UnsupportedSnapshotStateError && error.reason === "merged_range",
+  );
+  excel.state.target.merged = false;
+  excel.state.target.valueTypes[1][1] = "Error";
+  await assert.rejects(
+    () =>
+      store.captureAndStore("snapshot-4", {
+        sheet: "Data",
+        range: "A1:B2",
+        values: [
+          [1, 2],
+          [3, 4],
+        ],
+      }),
+    (error) =>
+      error instanceof UnsupportedSnapshotStateError && error.reason === "unsupported_value_type",
   );
   assert.equal(excel.state.recoveryExists, false);
+});
+
+test("snapshot validation is read-only and does not create the recovery worksheet", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  await store.validateSnapshot({
+    sheet: "Data",
+    range: "A1:B2",
+    values: [
+      [1, 2],
+      [3, 4],
+    ],
+  });
+  assert.equal(excel.state.recoveryExists, false);
+  assert.deepEqual(excel.state.recoveryRows, []);
 });

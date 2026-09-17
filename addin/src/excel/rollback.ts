@@ -63,6 +63,27 @@ export class RestoreConflictError extends Error {
   }
 }
 
+export type UnsupportedSnapshotStateReason =
+  | "spill_or_array_formula"
+  | "merged_range"
+  | "unsupported_value_type";
+
+/**
+ * The workbook state is readable, but is outside the snapshot round-trip
+ * boundary that this version can honestly restore. Callers may offer an
+ * explicit no-rollback confirmation for this error only.
+ */
+export class UnsupportedSnapshotStateError extends Error {
+  readonly code = "SNAPSHOT_STATE_UNSUPPORTED";
+  readonly reason: UnsupportedSnapshotStateReason;
+
+  constructor(reason: UnsupportedSnapshotStateReason, message: string) {
+    super(message);
+    this.name = "UnsupportedSnapshotStateError";
+    this.reason = reason;
+  }
+}
+
 export interface RestoreResult {
   readonly snapshotId: string;
   readonly sheetId: string;
@@ -97,6 +118,7 @@ export interface PreparedSetRangeRecovery {
 }
 
 export interface SetRangeRecovery {
+  validateSnapshot(input: SetRangeInput): Promise<void>;
   prepare(context: CommandContext, input: SetRangeInput): Promise<PreparedSetRangeRecovery>;
   captureBaseline(prepared: PreparedSetRangeRecovery): Promise<void>;
 }
@@ -264,6 +286,10 @@ export class SetRangeRecoveryCoordinator implements SetRangeRecovery {
     this.#newSnapshotId = options.newSnapshotId ?? defaultSnapshotId;
   }
 
+  async validateSnapshot(input: SetRangeInput): Promise<void> {
+    await this.#store.validateSnapshot(input);
+  }
+
   async prepare(context: CommandContext, input: SetRangeInput): Promise<PreparedSetRangeRecovery> {
     if (!context.operationId || !context.connectionId) {
       throw new ExcelAdapterInputError(
@@ -411,6 +437,12 @@ export class OfficeRecoveryStore {
     return snapshot;
   }
 
+  /** Validates the exact snapshot payload without creating recovery storage. */
+  async validateSnapshot(input: SetRangeInput): Promise<void> {
+    const target = parseRangeAddress(input.range);
+    await this.#capture(input.sheet, target.address, snapshotFootprint(input));
+  }
+
   async captureBaseline(snapshotId: string, original: SetRangeSnapshot): Promise<SetRangeSnapshot> {
     const baseline = await this.#captureTarget(original);
     await this.#writePart(snapshotId, "baseline", baseline);
@@ -495,13 +527,20 @@ export class OfficeRecoveryStore {
       mergedAreas.load("isNullObject");
       await context.sync();
 
-      if (range.hasSpill !== false || range.savedAsArray !== false) {
-        throw new ExcelAdapterCapabilityError(
+      if (range.hasSpill === true || range.savedAsArray === true) {
+        throw new UnsupportedSnapshotStateError(
+          "spill_or_array_formula",
           "Spill and legacy array formulas are outside the minimal rollback boundary",
         );
       }
-      if (!mergedAreas.isNullObject) {
+      if (range.hasSpill !== false || range.savedAsArray !== false) {
         throw new ExcelAdapterCapabilityError(
+          "Excel did not return reliable spill and array-formula state",
+        );
+      }
+      if (!mergedAreas.isNullObject) {
+        throw new UnsupportedSnapshotStateError(
+          "merged_range",
           "Merged ranges are outside the minimal rollback boundary",
         );
       }
@@ -1014,8 +1053,9 @@ function formulaMask(range: Excel.Range, formulaRanges: readonly Excel.Range[]):
   return mask;
 }
 
-function unsupportedValueType(row: number, column: number): ExcelAdapterCapabilityError {
-  return new ExcelAdapterCapabilityError(
+function unsupportedValueType(row: number, column: number): UnsupportedSnapshotStateError {
+  return new UnsupportedSnapshotStateError(
+    "unsupported_value_type",
     `Cell ${row + 1},${column + 1} has a value type outside the minimal rollback boundary`,
   );
 }
