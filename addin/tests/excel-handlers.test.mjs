@@ -12,6 +12,7 @@ const {
 } = await loadBridgeModule("src/excel/handlers.ts");
 const { CursorExpiredError, CursorInvalidError } = await loadBridgeModule("src/excel/cursor.ts");
 const { Dispatcher, NormalizedError } = await loadBridgeModule("src/bridge/dispatcher.ts");
+const { OfficeWorkbookAdapter } = await loadBridgeModule("src/excel/office-workbook-adapter.ts");
 
 function fakeAdapter() {
   const calls = [];
@@ -154,6 +155,82 @@ function fakeRecovery() {
       async captureBaseline(value) {
         calls.push(["baseline", value.snapshotId]);
       },
+    },
+  };
+}
+
+function checkpointExcel(failureAt) {
+  const state = {
+    values: [[0]],
+    numberFormats: [["General"]],
+  };
+  const pending = {};
+  let syncCount = 0;
+  const range = {
+    address: "Data!A1",
+    rowCount: 1,
+    columnCount: 1,
+    load() {},
+    get values() {
+      return structuredClone(state.values);
+    },
+    set values(value) {
+      pending.values = structuredClone(value);
+    },
+    get numberFormat() {
+      return structuredClone(state.numberFormats);
+    },
+    set numberFormat(value) {
+      pending.numberFormats = structuredClone(value);
+    },
+  };
+  const worksheet = {
+    id: "sheet-data",
+    name: "Data",
+    load() {},
+    getRange(address) {
+      assert.equal(address, "A1");
+      return range;
+    },
+  };
+  const workbook = {
+    name: "Book.xlsx",
+    load() {},
+    worksheets: {
+      getItem(name) {
+        assert.equal(name, "Data");
+        return worksheet;
+      },
+    },
+  };
+  const applyPending = () => {
+    if (pending.values !== undefined) state.values = structuredClone(pending.values);
+    if (pending.numberFormats !== undefined) {
+      state.numberFormats = structuredClone(pending.numberFormats);
+    }
+  };
+  return {
+    state,
+    get syncCount() {
+      return syncCount;
+    },
+    async run(batch) {
+      return batch({
+        workbook,
+        async sync() {
+          syncCount += 1;
+          if (syncCount === 1 && failureAt === "write-before-commit") {
+            throw new Error("write sync failed before commit");
+          }
+          if (syncCount === 1) applyPending();
+          if (syncCount === 1 && failureAt === "write-after-commit") {
+            throw new Error("write sync failed after commit");
+          }
+          if (syncCount === 2 && failureAt === "readback") {
+            throw new Error("after-read sync failed");
+          }
+        },
+      });
     },
   };
 }
@@ -1059,7 +1136,8 @@ test("a failed write still captures the actual footprint baseline", async () => 
     (error) =>
       error.code === "OFFICEJS_ERROR" &&
       error.mutationOutcome === "unknown" &&
-      error.recovery?.state === "ready",
+      error.recovery?.state === "ready" &&
+      error.recovery?.restore_token === "restore-v1.payload.signature",
   );
   assert.deepEqual(snapshots.calls.at(-1), ["baseline", "snapshot-1"]);
 });
@@ -1095,6 +1173,7 @@ test("a baseline capture failure reports the stable blocked-recovery reason", as
       error.code === "OFFICEJS_ERROR" &&
       error.mutationOutcome === "applied" &&
       error.recovery?.state === "blocked" &&
+      error.recovery?.restore_token === "restore-v1.payload.signature" &&
       error.recovery?.reason === "baseline_unverified",
   );
   assert.deepEqual(fake.calls, [["set", { sheet: "Data", range: "A1", values: [[1]] }]]);
@@ -1162,7 +1241,8 @@ test("test-only fault after values sync captures partial state before formatting
       error.code === "OFFICEJS_ERROR" &&
       error.mutationOutcome === "unknown" &&
       error.recovery?.state === "ready" &&
-      error.recovery?.snapshot_id === "snapshot-partial",
+      error.recovery?.snapshot_id === "snapshot-partial" &&
+      error.recovery?.restore_token === "restore-v1.payload.signature",
   );
   assert.deepEqual(state.values, [[7]], "the value phase was already applied");
   assert.deepEqual(state.numberFormats, [["General"]], "formatting was not applied");
@@ -1170,6 +1250,73 @@ test("test-only fault after values sync captures partial state before formatting
     values: [[7]],
     numberFormats: [["General"]],
   });
+});
+
+test("set_range captures the actual state at every Office.js sync failure checkpoint", async () => {
+  const cases = [
+    {
+      failureAt: "write-before-commit",
+      expected: { values: [[0]], numberFormats: [["General"]] },
+      syncCount: 1,
+    },
+    {
+      failureAt: "write-after-commit",
+      expected: { values: [[7]], numberFormats: [["0.00"]] },
+      syncCount: 1,
+    },
+    {
+      failureAt: "readback",
+      expected: { values: [[7]], numberFormats: [["0.00"]] },
+      syncCount: 2,
+    },
+  ];
+
+  for (const testCase of cases) {
+    const excel = checkpointExcel(testCase.failureAt);
+    const prepared = {
+      snapshotId: `snapshot-${testCase.failureAt}`,
+      snapshotDigest: "a".repeat(64),
+      restoreToken: "restore-v1.payload.signature",
+      snapshot: { version: 1 },
+    };
+    let baseline;
+    const handler = createSetRangeHandler(new OfficeWorkbookAdapter(excel.run), {
+      async prepare() {
+        return prepared;
+      },
+      async captureBaseline(value) {
+        assert.equal(value, prepared);
+        baseline = structuredClone(excel.state);
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        handler({
+          args: {
+            sheet: "Data",
+            range: "A1",
+            values: [[7]],
+            number_formats: [["0.00"]],
+          },
+          operationId: `operation-${testCase.failureAt}`,
+          session: "session-a",
+          tool: "set_range",
+          requestId: `request-${testCase.failureAt}`,
+          nonce: `nonce-${testCase.failureAt}`,
+          deliveryId: `delivery-${testCase.failureAt}`,
+          connectionId: "addin-1",
+        }),
+      (error) =>
+        error.code === "OFFICEJS_ERROR" &&
+        error.mutationOutcome === "unknown" &&
+        error.recovery?.state === "ready" &&
+        error.recovery?.restore_token === "restore-v1.payload.signature",
+      testCase.failureAt,
+    );
+    assert.equal(excel.syncCount, testCase.syncCount, testCase.failureAt);
+    assert.deepEqual(baseline, testCase.expected, testCase.failureAt);
+  }
 });
 
 test("restore_operation delegates only after input checks and reports restored state", async () => {

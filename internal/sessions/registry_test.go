@@ -305,6 +305,60 @@ func TestRecoverySnapshotRegistrationBindsCurrentDispatchAndPersistsPendingState
 	}
 }
 
+func TestRecoveryBaselineCannotBeCapturedAfterSourceCompletesAndNextMutationStarts(t *testing.T) {
+	registry, clock := newTestRegistry(t, 2)
+	if err := registry.Register(workbook("session-a", "connection-a")); err != nil {
+		t.Fatal(err)
+	}
+	source := request(clock, relay.KindMutation, "request-source-late-baseline", "session-a", "delivery-source")
+	source.Recovery = operations.UnavailableRecovery(operations.RecoveryReasonSnapshotNotRegistered)
+	if _, err := registry.Enqueue(source); err != nil {
+		t.Fatal(err)
+	}
+	sourceDelivery, err := registry.Next(context.Background(), "session-a", "connection-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "restore-v1.payload.signature"
+	if err := registry.RegisterRecoverySnapshot(sourceDelivery.Snapshot.Correlation, "connection-a", testRecoverySnapshot("snapshot-1", token)); err != nil {
+		t.Fatal(err)
+	}
+	body := json.RawMessage(`{"code":"OFFICEJS_ERROR","message":"baseline capture failed"}`)
+	blocked := operations.Recovery{
+		State:        "blocked",
+		SnapshotID:   "snapshot-1",
+		RestoreToken: token,
+		Reason:       operations.RecoveryReasonBaselineUnverified,
+	}
+	if _, err := registry.CompleteWithRecovery(sourceDelivery.Snapshot.Correlation, completion(relay.KindMutation, relay.ExecutionFailed, body), body, blocked); err != nil {
+		t.Fatal(err)
+	}
+
+	next := request(clock, relay.KindMutation, "request-next", "session-a", "delivery-next")
+	if _, err := registry.Enqueue(next); err != nil {
+		t.Fatal(err)
+	}
+	nextDelivery, err := registry.Next(context.Background(), "session-a", "connection-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nextDelivery.Snapshot.Correlation.OperationID != next.Correlation.OperationID {
+		t.Fatalf("next delivery = %q, want %q", nextDelivery.Snapshot.Correlation.OperationID, next.Correlation.OperationID)
+	}
+
+	late := testRecoveryBaseline("snapshot-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	if err := registry.RegisterRecoveryBaseline(sourceDelivery.Snapshot.Correlation, "connection-a", late); !errors.Is(err, relay.ErrCorrelationMismatch) {
+		t.Fatalf("late baseline registration error = %v, want correlation mismatch", err)
+	}
+	status, err := registry.OperationStatus(source.Correlation.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Record.Recovery != blocked || status.Record.BaselineDigest != "" {
+		t.Fatalf("late baseline changed blocked source = %+v", status.Record)
+	}
+}
+
 func TestRestoreAuthorizationRequiresCurrentDeliveryAndDurableReadySource(t *testing.T) {
 	registry, clock := newTestRegistry(t, 2)
 	if err := registry.Register(workbook("session-a", "connection-a")); err != nil {

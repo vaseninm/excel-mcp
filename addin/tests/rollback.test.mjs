@@ -1271,6 +1271,52 @@ test("host-verified restorer never deletes a snapshot before the durable restore
   assert.deepEqual(events, ["authorize", "restore", "mark"]);
 });
 
+test("host-verified restorer preserves the snapshot when restore application fails", async () => {
+  const events = [];
+  const restorer = new HostVerifiedSetRangeRestorer({
+    store: {
+      async restore() {
+        events.push("restore");
+        throw new Error("restore application failed");
+      },
+      async deleteSnapshot() {
+        events.push("delete");
+      },
+    },
+    client: {
+      async authorizeRecoveryRestore() {
+        events.push("authorize");
+        return {
+          version: "1.0.0",
+          source_operation_id: "operation-source",
+          operation_kind: "set_range",
+          snapshot_id: "snapshot-1",
+          snapshot_digest: "a".repeat(64),
+          footprint_digest: "b".repeat(64),
+          baseline_digest: "c".repeat(64),
+        };
+      },
+      async markRecoveryRestored() {
+        events.push("mark");
+      },
+    },
+  });
+  await assert.rejects(
+    () =>
+      restorer.restore({
+        id: "request-restore",
+        session: "session-a",
+        nonce: "nonce-restore",
+        deliveryId: "delivery-restore",
+        operationId: "operation-restore",
+        connectionId: "addin-1",
+        restoreToken: "restore-v1.payload.signature",
+      }),
+    /restore application failed/,
+  );
+  assert.deepEqual(events, ["authorize", "restore"]);
+});
+
 test("Office recovery store preserves snapshot rows when baseline conflicts", async () => {
   const excel = fakeRecoveryExcel();
   const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });

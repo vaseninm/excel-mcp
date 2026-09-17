@@ -232,6 +232,30 @@ test("a normalized error without a proven outcome is terminal but keeps an unkno
   assert.equal(result.mutation_outcome, "unknown");
 });
 
+test("a normalized mutation error serializes its recovery token", async () => {
+  const dispatcher = new Dispatcher({
+    set_range: async () => {
+      throw new NormalizedError("OFFICEJS_ERROR", "sync failed after applying values", {
+        mutationOutcome: "unknown",
+        recovery: {
+          state: "ready",
+          snapshot_id: "snapshot-1",
+          restore_token: "restore-v1.payload.signature",
+        },
+      });
+    },
+  });
+  const result = await dispatcher.dispatch(writeCommand());
+  assert.equal(result.ok, false);
+  assert.equal(result.execution_state, "failed");
+  assert.equal(result.mutation_outcome, "unknown");
+  assert.deepEqual(result.recovery, {
+    state: "ready",
+    snapshot_id: "snapshot-1",
+    restore_token: "restore-v1.payload.signature",
+  });
+});
+
 test("an unserializable handler result becomes an invalid-result failure", async () => {
   const cyclic = {};
   cyclic.self = cyclic;
