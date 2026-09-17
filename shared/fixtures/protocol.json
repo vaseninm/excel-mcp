@@ -180,6 +180,7 @@
       "address": "A1",
       "row_count": 1,
       "column_count": 1,
+      "geometry_revision": 0,
       "cells": [
         [
           {
@@ -196,6 +197,25 @@
       "footprint": {
         "contents": false,
         "number_format": true
+      }
+    }
+  },
+  {
+    "name": "set_range snapshot rejects a negative geometry revision",
+    "schema": "set_range_snapshot",
+    "valid": false,
+    "data": {
+      "version": 1,
+      "sheet_id": "sheet-a",
+      "address": "A1",
+      "row_count": 1,
+      "column_count": 1,
+      "geometry_revision": -1,
+      "cells": [[{ "kind": "blank" }]],
+      "number_formats": [["General"]],
+      "footprint": {
+        "contents": true,
+        "number_format": false
       }
     }
   },

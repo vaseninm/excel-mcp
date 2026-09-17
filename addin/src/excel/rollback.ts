@@ -28,6 +28,58 @@ const recoveryColumnCount = 6;
 type ExcelBatchRunner = <T>(batch: (context: Excel.RequestContext) => Promise<T>) => Promise<T>;
 type SnapshotPart = "snapshot" | "baseline";
 type SnapshotFootprint = SetRangeSnapshot["footprint"];
+type WorksheetChangeType = Excel.WorksheetChangedEventArgs["changeType"];
+
+const structuralChangeTypes = new Set<WorksheetChangeType>([
+  "Unknown",
+  "RowInserted",
+  "RowDeleted",
+  "ColumnInserted",
+  "ColumnDeleted",
+  "CellInserted",
+  "CellDeleted",
+]);
+
+export interface StructuralContinuity {
+  ensureStarted(): Promise<void>;
+  revision(sheetId: string): number;
+}
+
+/** Tracks structural changes for the lifetime of this Add-in workbook session. */
+export class WorkbookStructuralContinuity implements StructuralContinuity {
+  readonly #run: ExcelBatchRunner;
+  readonly #revisions = new Map<string, number>();
+  #starting: Promise<void> | undefined;
+
+  constructor(run: ExcelBatchRunner = (batch) => Excel.run(batch)) {
+    this.#run = run;
+  }
+
+  async ensureStarted(): Promise<void> {
+    if (this.#starting === undefined) {
+      this.#starting = this.#run(async (context) => {
+        const worksheets = context.workbook.worksheets;
+        worksheets.onChanged.add(async (event) => {
+          if (structuralChangeTypes.has(event.changeType)) this.#advance(event.worksheetId);
+        });
+        worksheets.onDeleted.add(async (event) => this.#advance(event.worksheetId));
+        await context.sync();
+      }).catch((error) => {
+        this.#starting = undefined;
+        throw error;
+      });
+    }
+    await this.#starting;
+  }
+
+  revision(sheetId: string): number {
+    return this.#revisions.get(sheetId) ?? 0;
+  }
+
+  #advance(sheetId: string): void {
+    this.#revisions.set(sheetId, this.revision(sheetId) + 1);
+  }
+}
 
 interface LoadedCellFormat {
   readonly format: Excel.RangeFormat;
@@ -414,15 +466,18 @@ export class OfficeRecoveryStore {
   readonly #run: ExcelBatchRunner;
   readonly #supportsApi: () => boolean;
   readonly #now: () => Date;
+  readonly #continuity: StructuralContinuity;
 
   constructor(options?: {
     readonly run?: ExcelBatchRunner;
     readonly supportsApi?: () => boolean;
     readonly now?: () => Date;
+    readonly continuity?: StructuralContinuity;
   }) {
     this.#run = options?.run ?? ((batch) => Excel.run(batch));
     this.#supportsApi = options?.supportsApi ?? supportsRollbackApi;
     this.#now = options?.now ?? (() => new Date());
+    this.#continuity = options?.continuity ?? new WorkbookStructuralContinuity(this.#run);
   }
 
   async captureAndStore(snapshotId: string, input: SetRangeInput): Promise<SetRangeSnapshot> {
@@ -481,6 +536,15 @@ export class OfficeRecoveryStore {
   }
 
   async #captureTarget(reference: SetRangeSnapshot): Promise<SetRangeSnapshot> {
+    if (reference.geometry_revision === undefined) {
+      throw new RestoreConflictError(
+        "The legacy snapshot does not prove structural observation continuity",
+      );
+    }
+    await this.#continuity.ensureStarted();
+    if (this.#continuity.revision(reference.sheet_id) !== reference.geometry_revision) {
+      throw new RestoreConflictError("The snapshot target geometry is no longer continuous");
+    }
     const captured = await this.#capture(
       reference.sheet_id,
       reference.address,
@@ -490,7 +554,8 @@ export class OfficeRecoveryStore {
       captured.sheet_id !== reference.sheet_id ||
       captured.address !== reference.address ||
       captured.row_count !== reference.row_count ||
-      captured.column_count !== reference.column_count
+      captured.column_count !== reference.column_count ||
+      captured.geometry_revision !== reference.geometry_revision
     ) {
       throw new RestoreConflictError("The snapshot target geometry is no longer continuous");
     }
@@ -505,6 +570,7 @@ export class OfficeRecoveryStore {
     if (!this.#supportsApi()) {
       throw new ExcelAdapterCapabilityError("Safe set_range rollback requires ExcelApi 1.13");
     }
+    await this.#continuity.ensureStarted();
     return this.#run(async (context) => {
       const worksheet = context.workbook.worksheets.getItem(sheetNameOrId);
       const range = worksheet.getRange(address);
@@ -559,7 +625,11 @@ export class OfficeRecoveryStore {
         formulaRanges,
         footprint.contents,
         footprint.number_format,
-        { footprint, loadedFormatting },
+        {
+          footprint,
+          loadedFormatting,
+          geometryRevision: this.#continuity.revision(worksheet.id),
+        },
       );
     });
   }
@@ -823,6 +893,7 @@ export function snapshotFromLoadedRange(
   options?: {
     readonly footprint: SnapshotFootprint;
     readonly loadedFormatting: LoadedSnapshotFormatting;
+    readonly geometryRevision?: number;
   },
 ): SetRangeSnapshot {
   const footprint = options?.footprint ?? {
@@ -844,6 +915,9 @@ export function snapshotFromLoadedRange(
     address: localAddress(range.address),
     row_count: range.rowCount,
     column_count: range.columnCount,
+    ...(options?.geometryRevision === undefined
+      ? {}
+      : { geometry_revision: options.geometryRevision }),
     cells: typedCells(range, formulaRanges),
     number_formats: stringMatrix(
       "numberFormat",
@@ -1174,35 +1248,39 @@ export function sameSnapshotFootprint(left: SetRangeSnapshot, right: SetRangeSna
     left.sheet_id !== right.sheet_id ||
     left.address !== right.address ||
     left.row_count !== right.row_count ||
-    left.column_count !== right.column_count
+    left.column_count !== right.column_count ||
+    left.geometry_revision !== right.geometry_revision
   ) {
     return false;
   }
   if (canonicalJSONValue(left.footprint) !== canonicalJSONValue(right.footprint)) return false;
-  if (right.footprint.contents && JSON.stringify(left.cells) !== JSON.stringify(right.cells)) {
+  if (
+    right.footprint.contents &&
+    canonicalJSONValue(left.cells) !== canonicalJSONValue(right.cells)
+  ) {
     return false;
   }
   if (
     right.footprint.number_format &&
-    JSON.stringify(left.number_formats) !== JSON.stringify(right.number_formats)
+    canonicalJSONValue(left.number_formats) !== canonicalJSONValue(right.number_formats)
   ) {
     return false;
   }
   if (
     right.formatting !== undefined &&
-    JSON.stringify(left.formatting) !== JSON.stringify(right.formatting)
+    canonicalJSONValue(left.formatting) !== canonicalJSONValue(right.formatting)
   ) {
     return false;
   }
   if (
     right.footprint.row_height &&
-    JSON.stringify(left.row_heights) !== JSON.stringify(right.row_heights)
+    canonicalJSONValue(left.row_heights) !== canonicalJSONValue(right.row_heights)
   ) {
     return false;
   }
   return (
     !right.footprint.column_width ||
-    JSON.stringify(left.column_widths) === JSON.stringify(right.column_widths)
+    canonicalJSONValue(left.column_widths) === canonicalJSONValue(right.column_widths)
   );
 }
 

@@ -15,6 +15,7 @@ const {
   OfficeRecoveryStore,
   RestoreConflictError,
   UnsupportedSnapshotStateError,
+  WorkbookStructuralContinuity,
 } = await loadBridgeModule("src/excel/rollback.ts");
 
 function snapshot(overrides = {}) {
@@ -206,6 +207,72 @@ test("footprint comparison ignores contents when a format-only write did not tou
   );
 });
 
+test("footprint comparison is canonical for equivalent formatting property order", () => {
+  const leftCell = { font: { bold: true, color: "#112233" }, fill: "#ffffff" };
+  const rightCell = { fill: "#ffffff", font: { color: "#112233", bold: true } };
+  const footprint = {
+    contents: false,
+    number_format: false,
+    font: ["bold", "color"],
+    fill: true,
+  };
+  const left = snapshot({
+    geometry_revision: 3,
+    footprint,
+    formatting: [
+      [leftCell, leftCell],
+      [leftCell, leftCell],
+    ],
+  });
+  const right = snapshot({
+    geometry_revision: 3,
+    footprint,
+    formatting: [
+      [rightCell, rightCell],
+      [rightCell, rightCell],
+    ],
+  });
+  assert.equal(sameSnapshotFootprint(left, right), true);
+  assert.equal(sameSnapshotFootprint({ ...left, geometry_revision: 4 }, right), false);
+});
+
+test("structural continuity advances only for geometry-changing or unknown events", async () => {
+  const changed = [];
+  const deleted = [];
+  let registrations = 0;
+  const continuity = new WorkbookStructuralContinuity(async (batch) =>
+    batch({
+      workbook: {
+        worksheets: {
+          onChanged: {
+            add(handler) {
+              registrations += 1;
+              changed.push(handler);
+            },
+          },
+          onDeleted: {
+            add(handler) {
+              registrations += 1;
+              deleted.push(handler);
+            },
+          },
+        },
+      },
+      async sync() {},
+    }),
+  );
+  await continuity.ensureStarted();
+  await continuity.ensureStarted();
+  assert.equal(registrations, 2, "event handlers register exactly once");
+  changed[0]({ worksheetId: "sheet-1", changeType: "RangeEdited" });
+  assert.equal(continuity.revision("sheet-1"), 0);
+  changed[0]({ worksheetId: "sheet-1", changeType: "ColumnInserted" });
+  changed[0]({ worksheetId: "sheet-1", changeType: "Unknown" });
+  assert.equal(continuity.revision("sheet-1"), 2);
+  deleted[0]({ worksheetId: "sheet-1" });
+  assert.equal(continuity.revision("sheet-1"), 3);
+});
+
 test("coordinator registers the exact round-tripped snapshot before exposing it", async () => {
   const events = [];
   const stored = snapshot();
@@ -372,6 +439,8 @@ function fakeRecoveryExcel() {
     recoveryExists: false,
     recoveryVisibility: "Visible",
     recoveryRows: [],
+    changedHandlers: [],
+    deletedHandlers: [],
     target: {
       address: "Data!A1:B2",
       rowIndex: 0,
@@ -572,6 +641,16 @@ function fakeRecoveryExcel() {
     batch({
       workbook: {
         worksheets: {
+          onChanged: {
+            add(handler) {
+              state.changedHandlers.push(handler);
+            },
+          },
+          onDeleted: {
+            add(handler) {
+              state.deletedHandlers.push(handler);
+            },
+          },
           getItem(nameOrId) {
             if (nameOrId === "Data" || nameOrId === "sheet-1") {
               return { id: "sheet-1", load() {}, getRange: () => targetRange() };
@@ -594,7 +673,16 @@ function fakeRecoveryExcel() {
       },
       async sync() {},
     });
-  return { state, run };
+  return {
+    state,
+    run,
+    emitChanged(changeType, worksheetId = "sheet-1") {
+      for (const handler of state.changedHandlers) handler({ changeType, worksheetId });
+    },
+    emitDeleted(worksheetId = "sheet-1") {
+      for (const handler of state.deletedHandlers) handler({ worksheetId });
+    },
+  };
 }
 
 test("Office recovery store round-trips inert snapshot, baseline and exact restore", async () => {
@@ -1200,6 +1288,91 @@ test("Office recovery store preserves snapshot rows when baseline conflicts", as
   );
   assert.equal(
     excel.state.recoveryRows.slice(1).some((row) => row[0] === "snapshot-1"),
+    true,
+  );
+});
+
+test("restore rejects observed structural drift and retains the signed snapshot", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const original = await store.captureAndStore("snapshot-geometry", {
+    sheet: "Data",
+    range: "A1:B2",
+    values: [
+      [1, 2],
+      [3, 4],
+    ],
+  });
+  assert.equal(original.geometry_revision, 0);
+  await store.captureBaseline("snapshot-geometry", original);
+  excel.emitChanged("RowInserted");
+  await assert.rejects(
+    () => digestSnapshot(original).then((digest) => store.restore("snapshot-geometry", digest)),
+    (error) =>
+      error instanceof RestoreConflictError &&
+      /geometry is no longer continuous/.test(error.message),
+  );
+  assert.equal(
+    excel.state.recoveryRows.slice(1).some((row) => row[0] === "snapshot-geometry"),
+    true,
+  );
+});
+
+test("legacy snapshots without a structural revision fail closed at baseline capture", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  await assert.rejects(
+    () => store.captureBaseline("legacy-snapshot", snapshot()),
+    (error) =>
+      error instanceof RestoreConflictError &&
+      /does not prove structural observation/.test(error.message),
+  );
+});
+
+test("range edits outside the footprint do not create a structural conflict", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const original = await store.captureAndStore("snapshot-range-edit", {
+    sheet: "Data",
+    range: "A1:B2",
+    values: [
+      [1, 2],
+      [3, 4],
+    ],
+  });
+  excel.state.target.values = [
+    [10, 20],
+    [30, 40],
+  ];
+  excel.state.target.formulas = structuredClone(excel.state.target.values);
+  excel.state.target.valueTypes = [
+    ["Integer", "Integer"],
+    ["Integer", "Integer"],
+  ];
+  excel.state.target.formulaCells = [];
+  await store.captureBaseline("snapshot-range-edit", original);
+  excel.emitChanged("RangeEdited");
+  const restored = await store.restore("snapshot-range-edit", await digestSnapshot(original));
+  assert.equal(restored.restored, true);
+});
+
+test("whole-column sizing detects a later width change outside the target rows", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const original = await store.captureAndStore("snapshot-column-width", {
+    sheet: "Data",
+    range: "A1:B2",
+    format: { autofit_columns: true },
+  });
+  excel.state.target.columnWidths = [70, 80];
+  await store.captureBaseline("snapshot-column-width", original);
+  excel.state.target.columnWidths[0] = 99;
+  await assert.rejects(
+    () => digestSnapshot(original).then((digest) => store.restore("snapshot-column-width", digest)),
+    RestoreConflictError,
+  );
+  assert.equal(
+    excel.state.recoveryRows.slice(1).some((row) => row[0] === "snapshot-column-width"),
     true,
   );
 });

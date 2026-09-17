@@ -110,7 +110,7 @@
 - [ ] 10.6 По отдельности доказать Mac integration tests для rollback delete sheet/rows/columns и включать `restore_supported: true` только для прошедших operation kinds.
 - [x] 10.7 Проверить, что каждый preview/write response содержит affected scope, summary и честный restore capability/token contract.
 - [x] 10.8 Реализовать snapshot validation до write, прерывание при сбое снимка, detection неподдерживаемых spill/array/merged/value states и подтверждение записи без rollback.
-- [ ] 10.9 Реализовать канонический footprint comparison: formula strings/typed constants без computed values, только затронутый formatting, свойства целых строк/колонок при sizing/autofit, sheet identity/geometry continuity; сохранять snapshot при конфликте.
+- [x] 10.9 Реализовать канонический footprint comparison: formula strings/typed constants без computed values, только затронутый formatting, свойства целых строк/колонок при sizing/autofit, sheet identity/geometry continuity; сохранять snapshot при конфликте.
 - [ ] 10.10 Проверить Mac rollback B10 с `=A1`, относительных/абсолютных/смешанных/межлистовых формул, пустых ячеек, literal `=text`, размеров строк/колонок, snapshot failure и конфликтующего restore.
 - [ ] 10.11 Проверить отсутствие ложного конфликта при пересчете формулы/смене selection/правке цвета вне footprint и реальный конфликт при поздней смене ширины столбца вне исходного прямоугольника.
 - [ ] 10.12 Проверить recovery после каждого partial-failure checkpoint, token в error/status, pending/blocked baseline, запрет позднего переснятия baseline после следующей mutation и сохранение snapshot при неудаче самого restore.

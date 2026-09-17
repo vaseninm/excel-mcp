@@ -548,7 +548,7 @@ export interface SessionRegistration {
   resume_credential?: Token;
 }
 /**
- * Inert set_range snapshot for exact A1 formulas, typed constants/blanks, supported formatting and whole-row/column sizing. Matrix dimensions are checked semantically.
+ * Inert set_range snapshot for exact A1 formulas, typed constants/blanks, supported formatting, whole-row/column sizing and observed structural continuity. Matrix dimensions are checked semantically.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
  * via the `definition` "set_range_snapshot".
@@ -559,6 +559,10 @@ export interface SetRangeSnapshot {
   address: Range;
   row_count: number;
   column_count: number;
+  /**
+   * Workbook-session structural revision observed after change-event tracking was registered. Optional only for decoding legacy snapshots; restore requires it.
+   */
+  geometry_revision?: number;
   /**
    * @minItems 1
    */
