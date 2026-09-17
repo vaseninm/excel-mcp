@@ -4,7 +4,7 @@ import { loadBridgeModule } from "./helpers/load-module.mjs";
 
 const {
   createCopyRangeIntegrationHandler,
-  createModifyObjectPreviewHandler,
+  createModifyObjectHandler,
   createReadHandlers,
   createRecalculateHandler,
   createRestoreOperationHandler,
@@ -12,7 +12,9 @@ const {
 } = await loadBridgeModule("src/excel/handlers.ts");
 const { CursorExpiredError, CursorInvalidError } = await loadBridgeModule("src/excel/cursor.ts");
 const { Dispatcher, NormalizedError } = await loadBridgeModule("src/bridge/dispatcher.ts");
+const { ExcelObjectNotFoundError } = await loadBridgeModule("src/excel/errors.ts");
 const { OfficeWorkbookAdapter } = await loadBridgeModule("src/excel/office-workbook-adapter.ts");
+const { createUnavailableObjectAdapters } = await loadBridgeModule("src/excel/objects.ts");
 
 function fakeAdapter() {
   const calls = [];
@@ -795,8 +797,8 @@ test("the 10000-cell boundary executes and force confirms a larger overwrite", a
   assert.equal(snapshots.calls.filter(([method]) => method === "prepare").length, 2);
 });
 
-test("modify_object delete is preview-only until object adapters exist", async () => {
-  const handler = createModifyObjectPreviewHandler();
+test("modify_object delete remains preview-only while its capability adapter is unavailable", async () => {
+  const handler = createModifyObjectHandler(createUnavailableObjectAdapters());
   const context = {
     args: {
       object_type: "pivot_table",
@@ -804,6 +806,7 @@ test("modify_object delete is preview-only until object adapters exist", async (
       sheet: "Data",
       name: "Pivot1",
     },
+    operationId: "operation-object",
     session: "session-a",
     tool: "modify_object",
     requestId: "request-object",
@@ -832,6 +835,161 @@ test("modify_object delete is preview-only until object adapters exist", async (
         args: { object_type: "pivot_table", action: "list", sheet: "Data" },
       }),
     (error) => error.code === "API_NOT_SUPPORTED" && error.mutationOutcome === "not_applied",
+  );
+});
+
+test("modify_object routes every object type through exactly one capability adapter", async () => {
+  const objectTypes = [
+    "table",
+    "chart",
+    "pivot_table",
+    "named_range",
+    "conditional_format",
+    "data_validation",
+  ];
+  const calls = [];
+  const adapters = Object.fromEntries(
+    objectTypes.map((objectType) => [
+      objectType,
+      {
+        objectType,
+        async execute(input) {
+          calls.push(input);
+          return {
+            workbook: "Book.xlsx",
+            sheet: input.sheet,
+            sheetId: "sheet-data",
+            objectType,
+            action: input.action,
+            details: { objects: [{ id: `${objectType}-1`, name: `${objectType} one` }] },
+          };
+        },
+      },
+    ]),
+  );
+  const handler = createModifyObjectHandler(adapters);
+
+  for (const objectType of objectTypes) {
+    const outcome = await handler({
+      args: { object_type: objectType, action: "list", sheet: "Data" },
+      session: "session-a",
+      tool: "modify_object",
+      requestId: `request-${objectType}`,
+      nonce: `nonce-${objectType}`,
+      deliveryId: `delivery-${objectType}`,
+    });
+    assert.deepEqual(outcome.result, {
+      objects: [{ id: `${objectType}-1`, name: `${objectType} one` }],
+      workbook: "Book.xlsx",
+      sheet: "Data",
+      sheet_id: "sheet-data",
+      object_type: objectType,
+      action: "list",
+    });
+  }
+  assert.deepEqual(
+    calls.map(({ objectType }) => objectType),
+    objectTypes,
+  );
+});
+
+test("modify_object wraps an adapter mutation in the shared write-safety contract", async () => {
+  const adapters = createUnavailableObjectAdapters();
+  adapters.chart = {
+    objectType: "chart",
+    async execute(input) {
+      assert.deepEqual(input, {
+        objectType: "chart",
+        action: "update",
+        sheet: "Dashboard",
+        name: "Revenue chart",
+        title: "Revenue FY26",
+        left: 12,
+        width: 640,
+      });
+      return {
+        workbook: "Book.xlsx",
+        sheet: "Dashboard",
+        sheetId: "sheet-dashboard",
+        objectType: "chart",
+        action: "update",
+        affectedObject: "Revenue chart",
+        details: { title: "Revenue FY26", left: 12, width: 640 },
+      };
+    },
+  };
+  const handler = createModifyObjectHandler(adapters);
+  const outcome = await handler({
+    args: {
+      object_type: "chart",
+      action: "update",
+      sheet: "Dashboard",
+      name: "Revenue chart",
+      title: "Revenue FY26",
+      left: 12,
+      width: 640,
+    },
+    operationId: "operation-chart",
+    session: "session-a",
+    tool: "modify_object",
+    requestId: "request-chart",
+    nonce: "nonce-chart",
+    deliveryId: "delivery-chart",
+  });
+  assert.deepEqual(outcome, {
+    result: {
+      title: "Revenue FY26",
+      left: 12,
+      width: 640,
+      success: true,
+      action: "update",
+      object_type: "chart",
+      workbook: "Book.xlsx",
+      sheet: "Dashboard",
+      sheet_id: "sheet-dashboard",
+      scope: "object",
+      affected_object: "Revenue chart",
+      summary: "Updated chart 'Revenue chart' on 'Dashboard'",
+      restore_supported: false,
+    },
+    mutation: {
+      outcome: "applied",
+      recovery: { state: "unavailable", reason: "recovery_not_supported" },
+    },
+  });
+});
+
+test("modify_object preserves OBJECT_NOT_FOUND across capability module boundaries", async () => {
+  const adapters = createUnavailableObjectAdapters();
+  adapters.chart = {
+    objectType: "chart",
+    async execute() {
+      throw new ExcelObjectNotFoundError("chart", "Missing chart");
+    },
+  };
+  const handler = createModifyObjectHandler(adapters);
+
+  await assert.rejects(
+    () =>
+      handler({
+        args: {
+          object_type: "chart",
+          action: "update",
+          sheet: "Dashboard",
+          name: "Missing chart",
+          title: "Updated title",
+        },
+        operationId: "operation-missing-chart",
+        session: "session-a",
+        tool: "modify_object",
+        requestId: "request-missing-chart",
+        nonce: "nonce-missing-chart",
+        deliveryId: "delivery-missing-chart",
+      }),
+    (error) =>
+      error.code === "OBJECT_NOT_FOUND" &&
+      error.mutationOutcome === "not_applied" &&
+      error.message === "chart not found: Missing chart",
   );
 });
 

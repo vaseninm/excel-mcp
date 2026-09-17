@@ -24,3 +24,12 @@ export class ExcelSheetNotFoundError extends Error {
     this.name = "ExcelSheetNotFoundError";
   }
 }
+
+export class ExcelObjectNotFoundError extends Error {
+  readonly code = "OBJECT_NOT_FOUND";
+
+  constructor(objectType: string, name: string) {
+    super(`${objectType.replaceAll("_", " ")} not found: ${name}`);
+    this.name = "ExcelObjectNotFoundError";
+  }
+}

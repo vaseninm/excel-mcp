@@ -12,6 +12,14 @@ import {
   readFindPage,
 } from "./find";
 import {
+  type ModifyObjectAction,
+  type ModifyObjectInput,
+  type ModifyObjectType,
+  type ObjectAdapterResult,
+  type ObjectAdapters,
+  objectAdapterFor,
+} from "./objects";
+import {
   ExcelAdapterCapabilityError,
   ExcelAdapterInputError,
   validateSetRangeInput,
@@ -442,19 +450,16 @@ function isUnsupportedSnapshotState(error: unknown): error is UnsupportedSnapsho
   );
 }
 
-/**
- * Safety-only object handler used until the object adapters are implemented.
- * It publishes a non-mutating delete preview without pretending that a
- * confirmed object operation is already available.
- */
-export function createModifyObjectPreviewHandler(): CommandHandler {
-  return async ({ args, session }) => {
+/** Routes each object type through its isolated capability adapter. */
+export function createModifyObjectHandler(adapters: ObjectAdapters): CommandHandler {
+  return async ({ args, operationId, session }) => {
     const objectType = modifyObjectType(args.object_type);
-    const action = requiredString(args.action, "action");
+    const action = modifyObjectAction(args.action);
     const sheet = requiredString(args.sheet, "sheet");
+    const input = modifyObjectInput(args, objectType, action, sheet);
 
     if (action === "delete") {
-      const name = requiredString(args.name, "name");
+      const name = requiredString(input.name, "name");
       if (args.force !== true) {
         return {
           result: {
@@ -469,21 +474,63 @@ export function createModifyObjectPreviewHandler(): CommandHandler {
         };
       }
     }
+    const mutation = action !== "list" && action !== "inspect";
+    if (mutation && !operationId) {
+      throw notApplied("INVALID_ARGUMENTS", "modify_object execution requires an operation id");
+    }
 
-    throw notApplied(
-      "API_NOT_SUPPORTED",
-      "Object execution is not available until the object adapters are implemented",
-    );
+    try {
+      const result = await objectAdapterFor(adapters, objectType).execute(input);
+      validateObjectAdapterResult(result, input);
+      const details = result.details ?? {};
+      if (!mutation) {
+        return {
+          result: {
+            ...details,
+            workbook: result.workbook,
+            sheet: result.sheet,
+            sheet_id: result.sheetId,
+            object_type: result.objectType,
+            action: result.action,
+          },
+        };
+      }
+      const affectedObject = requiredString(result.affectedObject, "affected object");
+      const response = validatedWriteResult({
+        ...details,
+        success: true,
+        action: result.action,
+        object_type: result.objectType,
+        workbook: result.workbook,
+        sheet: result.sheet,
+        sheet_id: result.sheetId,
+        scope: "object",
+        affected_object: affectedObject,
+        summary:
+          result.summary ??
+          `${objectActionPastTense(result.action)} ${result.objectType.replaceAll("_", " ")} '${affectedObject}' on '${result.sheet}'`,
+        restore_supported: false,
+      });
+      return {
+        result: response,
+        mutation: {
+          outcome: "applied" as const,
+          recovery: { state: "unavailable" as const, reason: "recovery_not_supported" },
+        },
+      };
+    } catch (error) {
+      if (
+        hasErrorCode(error, "SHEET_NOT_FOUND") ||
+        hasErrorCode(error, "OBJECT_NOT_FOUND") ||
+        hasErrorCode(error, "INVALID_ARGUMENTS") ||
+        hasErrorCode(error, "API_NOT_SUPPORTED")
+      ) {
+        throw notApplied(error.code, error.message);
+      }
+      throw error;
+    }
   };
 }
-
-type ModifyObjectType =
-  | "table"
-  | "chart"
-  | "pivot_table"
-  | "named_range"
-  | "conditional_format"
-  | "data_validation";
 
 function modifyObjectType(value: unknown): ModifyObjectType {
   if (
@@ -497,6 +544,112 @@ function modifyObjectType(value: unknown): ModifyObjectType {
     return value;
   }
   throw notApplied("INVALID_ARGUMENTS", "modify_object object_type is not supported");
+}
+
+function modifyObjectAction(value: unknown): ModifyObjectAction {
+  if (
+    value === "list" ||
+    value === "create" ||
+    value === "update" ||
+    value === "delete" ||
+    value === "inspect" ||
+    value === "refresh"
+  ) {
+    return value;
+  }
+  throw notApplied("INVALID_ARGUMENTS", "modify_object action is not supported");
+}
+
+function modifyObjectInput(
+  args: Readonly<Record<string, unknown>>,
+  objectType: ModifyObjectType,
+  action: ModifyObjectAction,
+  sheet: string,
+): ModifyObjectInput {
+  return {
+    objectType,
+    action,
+    sheet,
+    ...optionalStringArgument(args.name, "name", "name"),
+    ...optionalStringArgument(args.source_range, "source_range", "sourceRange"),
+    ...optionalStringArgument(args.range, "range", "range"),
+    ...optionalStringArgument(args.chart_type, "chart_type", "chartType"),
+    ...optionalStringArgument(args.title, "title", "title", true),
+    ...optionalNumberArgument(args.left, "left", "left", 0, false),
+    ...optionalNumberArgument(args.top, "top", "top", 0, false),
+    ...optionalNumberArgument(args.width, "width", "width", 0, true),
+    ...optionalNumberArgument(args.height, "height", "height", 0, true),
+    ...(args.has_headers === undefined
+      ? {}
+      : { hasHeaders: optionalBoolean(args.has_headers, "has_headers") }),
+    ...optionalStringArgument(args.formula, "formula", "formula", true),
+    ...(args.rule === undefined ? {} : { rule: objectArgument(args.rule, "rule") }),
+    ...(args.format === undefined ? {} : { format: objectArgument(args.format, "format") }),
+  };
+}
+
+function optionalStringArgument(
+  value: unknown,
+  name: string,
+  output: string,
+  allowEmpty = false,
+): Record<string, string> {
+  if (value === undefined) return {};
+  if (typeof value !== "string" || (!allowEmpty && value.length === 0)) {
+    throw notApplied(
+      "INVALID_ARGUMENTS",
+      `${name} must be ${allowEmpty ? "a string" : "non-empty"}`,
+    );
+  }
+  return { [output]: value };
+}
+
+function optionalNumberArgument(
+  value: unknown,
+  name: string,
+  output: string,
+  minimum: number,
+  exclusive: boolean,
+): Record<string, number> {
+  if (value === undefined) return {};
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    (exclusive ? value <= minimum : value < minimum)
+  ) {
+    throw notApplied(
+      "INVALID_ARGUMENTS",
+      `${name} must be a finite number ${exclusive ? "greater than" : "at least"} ${minimum}`,
+    );
+  }
+  return { [output]: value };
+}
+
+function validateObjectAdapterResult(result: ObjectAdapterResult, input: ModifyObjectInput): void {
+  requiredString(result.workbook, "workbook");
+  requiredString(result.sheet, "sheet");
+  requiredString(result.sheetId, "sheet id");
+  if (result.objectType !== input.objectType || result.action !== input.action) {
+    throw new Error("Object adapter returned a result for a different capability");
+  }
+  if (result.details !== undefined) objectArgument(result.details, "object adapter details");
+}
+
+function objectActionPastTense(action: ModifyObjectAction): string {
+  switch (action) {
+    case "create":
+      return "Created";
+    case "update":
+      return "Updated";
+    case "delete":
+      return "Deleted";
+    case "refresh":
+      return "Refreshed";
+    case "list":
+      return "Listed";
+    case "inspect":
+      return "Inspected";
+  }
 }
 
 function setRangeSummary(

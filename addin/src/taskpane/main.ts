@@ -10,7 +10,7 @@ import { RelayClient } from "../bridge/relay-client";
 import { AddinTransport, type TransportStatus, type WorkbookIdentity } from "../bridge/transport";
 import {
   createCopyRangeIntegrationHandler,
-  createModifyObjectPreviewHandler,
+  createModifyObjectHandler,
   createModifySheetHandler,
   createModifyStructureHandler,
   createReadHandlers,
@@ -19,6 +19,7 @@ import {
   createSetRangeHandler,
 } from "../excel/handlers";
 import { officeWorkbookIdentity } from "../excel/identity";
+import { createUnavailableObjectAdapters } from "../excel/objects";
 import { OfficeWorkbookAdapter } from "../excel/office-workbook-adapter";
 import {
   HostVerifiedSetRangeRestorer,
@@ -88,7 +89,7 @@ function mount(): void {
     const restorer = new HostVerifiedSetRangeRestorer({ store: recoveryStore, client });
     const handlers = {
       ...createReadHandlers(adapter, client),
-      modify_object: createModifyObjectPreviewHandler(),
+      modify_object: createModifyObjectHandler(createUnavailableObjectAdapters()),
       modify_sheet: createModifySheetHandler(sheetAdapter),
       modify_structure: createModifyStructureHandler(structureAdapter),
       recalculate: createRecalculateHandler(adapter),

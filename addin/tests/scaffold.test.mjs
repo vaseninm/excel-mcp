@@ -51,7 +51,8 @@ test("taskpane offers pairing and publishes only the recovery-gated mutation sli
   assert.match(main, /PairingController/);
   assert.match(main, /AddinTransport/);
   assert.match(main, /createReadHandlers/);
-  assert.match(main, /createModifyObjectPreviewHandler/);
+  assert.match(main, /createModifyObjectHandler/);
+  assert.match(main, /createUnavailableObjectAdapters/);
   assert.match(main, /createModifySheetHandler/);
   assert.match(main, /createModifyStructureHandler/);
   assert.match(main, /createRecalculateHandler/);
