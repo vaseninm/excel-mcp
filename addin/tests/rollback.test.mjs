@@ -1082,11 +1082,13 @@ test("restore leaves formatting outside the write footprint untouched", async ()
   await store.captureBaseline("snapshot-bold-only", original);
 
   excel.state.target.cellFormats[0][0].fill.color = "#DEADBE";
+  excel.state.target.cellFormats[0][0].font.color = "#C0FFEE";
   excel.state.target.cellFormats[0][0].font.italic = false;
   await store.restore("snapshot-bold-only", await digestSnapshot(original));
 
   assert.equal(excel.state.target.cellFormats[0][0].font.bold, false);
   assert.equal(excel.state.target.cellFormats[0][0].fill.color, "#DEADBE");
+  assert.equal(excel.state.target.cellFormats[0][0].font.color, "#C0FFEE");
   assert.equal(excel.state.target.cellFormats[0][0].font.italic, false);
 });
 
@@ -1354,6 +1356,31 @@ test("range edits outside the footprint do not create a structural conflict", as
   excel.emitChanged("RangeEdited");
   const restored = await store.restore("snapshot-range-edit", await digestSnapshot(original));
   assert.equal(restored.restored, true);
+});
+
+test("formula recalculation and selection changes do not create a restore conflict", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const original = await store.captureAndStore("snapshot-recalculation", {
+    sheet: "Data",
+    range: "A1:B2",
+    formulas: [
+      [null, "=A1*2"],
+      [null, null],
+    ],
+  });
+  excel.state.target.formulas[0][1] = "=A1*2";
+  excel.state.target.values[0][1] = 4;
+  await store.captureBaseline("snapshot-recalculation", original);
+
+  excel.state.target.values[0][1] = 4000;
+  excel.state.selection = "XFD1048576";
+  excel.emitChanged("RangeEdited");
+  const restored = await store.restore("snapshot-recalculation", await digestSnapshot(original));
+
+  assert.equal(restored.restored, true);
+  assert.equal(excel.state.target.formulas[0][1], "=A1+1");
+  assert.equal(excel.state.selection, "XFD1048576");
 });
 
 test("whole-column sizing detects a later width change outside the target rows", async () => {

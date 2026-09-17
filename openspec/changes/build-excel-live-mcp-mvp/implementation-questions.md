@@ -356,3 +356,9 @@
 - Для автоматического readback размеров `get_range` formatting расширен необязательными фактическими `rowHeight` и `columnWidth`; существующие responses без этих чисел остаются совместимыми. Unit test фиксирует новые поля, compile-only integration gate и `go vet -tags excelintegration` проходят.
 - Реальный прогон не выполнен: macOS заблокирована, автоматический доступ к Excel невозможен; порты 3000/3001 заняты dev servers другого проекта, relay этого репозитория не запущен. Тест не менял книгу и trust store. Пункт 10.10 остаётся незакрытым до запуска в новой disposable workbook после разблокировки Mac.
 - Полный `npm run check` проходит: 384/384 Add-in tests, весь Go suite, lint, typecheck и production build. Strict OpenSpec validation также проходит.
+
+## 2026-09-17 — task 10.11
+
+- **Согласовано пользователем в режиме реализации без промежуточных вопросов.** Добавлена сквозная fake-Office.js регрессия: после сохранения baseline формульной mutation меняется только computed value, selection переводится на другую ячейку и поступает обычное `RangeEdited`; restore не считает это конфликтом, возвращает точную исходную formula string и не меняет selection.
+- Тест formatting footprint дополнен независимой правкой font/fill color при исходной mutation только `font.bold`: цвета не сравниваются и не перезаписываются. При этом поздняя смена ширины затронутого столбца, сделанная вне строк исходного прямоугольника, уже проверяется как реальный `RESTORE_CONFLICT` по whole-column sizing footprint, а snapshot сохраняется.
+- Таким образом ложные конфликты исключены для вычисляемого значения формулы, UI selection и свойств вне footprint; содержимое/formula mask, затронутое formatting и размеры целых осей остаются защищёнными. Полный `npm run check` проходит: 385/385 Add-in tests, весь Go suite, lint, typecheck и production build. Strict OpenSpec validation также проходит.
