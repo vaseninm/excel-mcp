@@ -285,7 +285,7 @@ export type ToolModifyStructure = {
   range?: Range;
 };
 /**
- * Operate on a supported object capability. Conditional formats return a native ID in affected_object; use it as name for update/delete. Data validation returns its qualified range as affected_object; use it as name for update/delete. Chart update handles source/type/title/position/size; pivot update handles source. Availability and type-specific rule settings are validated by the adapter before execution.
+ * Operate on a supported object capability. Conditional formats return a native ID in affected_object; use it as name for update/delete. Data validation returns its qualified range as affected_object; use it as name for update/delete. Chart update handles source/type/title/position/size. Pivot create uses range as its unqualified single-cell destination; pivot source update may return API_NOT_SUPPORTED when the current Office.js host exposes no replacement API. Availability and type-specific rule settings are validated by the adapter before execution.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
  * via the `definition` "tool_modify_object".

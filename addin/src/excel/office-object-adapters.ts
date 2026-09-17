@@ -17,6 +17,7 @@ import {
   type ObjectAdapters,
   type ObjectCapabilityAdapter,
 } from "./objects";
+import { OfficePivotTableObjectAdapter } from "./pivot-object-adapter";
 
 type ExcelBatchRunner = <T>(batch: (context: Excel.RequestContext) => Promise<T>) => Promise<T>;
 type ObjectApiVersion = "1.7" | "1.13";
@@ -388,6 +389,7 @@ export function createOfficeObjectAdapters(): ObjectAdapters {
     ...createUnavailableObjectAdapters(),
     table: new OfficeTableObjectAdapter(),
     chart: new OfficeChartObjectAdapter(),
+    pivot_table: new OfficePivotTableObjectAdapter(),
     named_range: new OfficeNamedRangeObjectAdapter(),
     conditional_format: new OfficeConditionalFormatObjectAdapter(),
     data_validation: new OfficeDataValidationObjectAdapter(),

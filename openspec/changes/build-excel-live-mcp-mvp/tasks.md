@@ -121,7 +121,7 @@
 - [x] 11.2 Реализовать table и named-range create/update/delete/list paths с проверяемыми identifiers.
 - [x] 11.3 Реализовать conditional-format и data-validation create/update/delete paths в пределах доступных Office.js APIs.
 - [x] 11.4 Реализовать chart list/create/delete и update source/type/title/position/size без создания дубликатов.
-- [ ] 11.5 Реализовать PivotTable capability probe и поддерживаемые list/create/inspect/refresh/modify-source paths с `API_NOT_SUPPORTED` fallback.
+- [x] 11.5 Реализовать PivotTable capability probe и поддерживаемые list/create/inspect/refresh/modify-source paths с `API_NOT_SUPPORTED` fallback.
 - [ ] 11.6 Составить и проверить на Excel for Mac capability matrix для всех object actions.
 
 ## 12. Ограниченный Office.js escape hatch

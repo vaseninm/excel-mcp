@@ -1376,6 +1376,47 @@
     }
   },
   {
+    "name": "pivot create with destination",
+    "schema": "tool_modify_object",
+    "valid": true,
+    "data": {
+      "operation_id": "op-a",
+      "object_type": "pivot_table",
+      "action": "create",
+      "sheet": "Dashboard",
+      "name": "Pivot1",
+      "source_range": "Data!A1:C20",
+      "range": "E2"
+    }
+  },
+  {
+    "name": "pivot create requires destination",
+    "schema": "tool_modify_object",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "object_type": "pivot_table",
+      "action": "create",
+      "sheet": "Dashboard",
+      "name": "Pivot1",
+      "source_range": "Data!A1:C20"
+    }
+  },
+  {
+    "name": "pivot update rejects destination",
+    "schema": "tool_modify_object",
+    "valid": false,
+    "data": {
+      "operation_id": "op-a",
+      "object_type": "pivot_table",
+      "action": "update",
+      "sheet": "Dashboard",
+      "name": "Pivot1",
+      "source_range": "Data!A1:D30",
+      "range": "E2"
+    }
+  },
+  {
     "name": "object delete preview",
     "schema": "tool_modify_object",
     "valid": true,
