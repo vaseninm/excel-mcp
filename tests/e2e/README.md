@@ -42,3 +42,15 @@ conflict retention, and a fail-closed snapshot-registration error. For the last
 case it deliberately replaces the internal recovery worksheet with an empty
 same-named worksheet, proves that the target cell is unchanged, and removes the
 temporary collision. Run it only in a new disposable workbook.
+
+The object capability test uses rows 200-205 and columns A-X. It creates,
+updates, lists/inspects where supported, previews deletion, and deletes tables,
+charts, PivotTables, named ranges, conditional formats, and data validation.
+It also proves that PivotTable source replacement and list operations for
+conditional formatting/data validation fail explicitly. The corresponding
+versioned evidence lives in `object-capability-matrix.md`. Run this test alone
+with:
+
+```sh
+go test -tags excelintegration ./tests/e2e -run TestObjectCapabilityMatrix -v
+```
