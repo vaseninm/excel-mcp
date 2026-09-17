@@ -126,7 +126,7 @@
 
 ## 12. Ограниченный Office.js escape hatch
 
-- [ ] 12.1 Перенести разрешенный `execute_office_js` adapter как characterization baseline без публикации небезопасного handler.
+- [x] 12.1 Перенести разрешенный `execute_office_js` adapter как characterization baseline без публикации небезопасного handler.
 - [ ] 12.2 Зафиксировать Acorn parser и реализовать TypeScript tree-walking interpreter подмножества из design без eval/Function/native execution, с явными AST whitelist и typed local values.
 - [ ] 12.3 Реализовать opaque host handles и runtime get/set/call allowlist с контролем computed keys, arguments/returns, запретом prototypes/native functions/callbacks и workbook-external effects.
 - [ ] 12.4 Интегрировать подтвержденный interpreter с trusted Excel.run executor, явным sync plan, bounded plain-JSON serialization и normalized errors; публиковать handler только после выполнения 12.5–12.11.

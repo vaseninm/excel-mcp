@@ -39,7 +39,19 @@ Taskpane UI, проверки и сопроводительная докумен
 | `src/lib/adapters/types.ts`, `src/lib/types/workbook.ts` | `addin/src/excel/types.ts` | Граница adapter сокращена до непубличного foundation `setRange`; agent/chat types исключены, transport/session остаются вне Excel layer. |
 | `src/lib/adapters/officeWorkbook.ts` | `addin/src/excel/office-workbook-adapter.ts` | Сохранено строгое разделение native `Range.values`/`Range.formulas`; добавлены размерности матриц, mixed slots, защита буквальных строк с начальными `+`/`-`/`=`/`'` и один batch/sync plan. Handler ещё не опубликован. |
 
-Тесты `addin/tests/excel-adapter.test.mjs` характеризуют как сохранённые идеи донора, так и новые ограничения проекта. Донорский `new Function`, image compositor, preview/chat функции и другие handlers в этот перенос не входят.
+Тесты `addin/tests/excel-adapter.test.mjs` характеризуют как сохранённые идеи донора, так и новые ограничения проекта. Донорский image compositor, preview/chat функции и другие handlers в этот перенос не входят.
+
+## Characterization baseline Office.js escape hatch
+
+| Исходный путь | Путь в нашем проекте | Что сохранено и изменено |
+| --- | --- | --- |
+| `src/lib/adapters/officeWorkbook.ts`, метод `executeOfficeJs` | `addin/src/excel/officejs-characterization.ts` | Сохранены наблюдаемые границы: один `Excel.run`, точная передача code/runtime context, ожидание runtime, финальный `context.sync()`, nullish fallback `{ success: true }` и JSON clone результата. Нативный `new Function` не перенесён: runtime обязателен как dependency без default implementation. Модуль не импортируется taskpane и handler не публикуется. |
+
+`addin/tests/officejs-characterization.test.mjs` фиксирует порядок вызовов,
+fallback/serialization и границы ошибок, а также проверяет отсутствие native
+evaluator и production registration. Этот baseline не является sandbox и не
+исполняет пользовательский код; безопасная замена строится последующими
+задачами 12.2–12.11.
 
 ## Уже адаптировано в Go transport/session layer
 
@@ -63,7 +75,7 @@ Go-модели `internal/relay` и `internal/sessions` написаны зан�
 Из open-excel:
 
 - `src/lib/agent/tools.ts` — структура tool boundary как ориентир; agent runtime не переносится.
-- оставшиеся методы `src/lib/adapters/officeWorkbook.ts` — только по отдельным будущим задачам; небезопасный `new Function` не переносится.
+- оставшиеся методы `src/lib/adapters/officeWorkbook.ts` — только по отдельным будущим задачам; нативный `new Function` не переносится.
 
 Из henrysouchien/excel-mcp под MIT:
 
@@ -72,7 +84,7 @@ Go-модели `internal/relay` и `internal/sessions` написаны зан�
 - оставшиеся методы `addin/src/taskpane/services/OfficeService.ts` — только по отдельным будущим задачам; snapshot-copy формул в A1 не переносится.
 - `python/tests/test_http_transport.py`, `python/tests/test_workbook_tools.py` — тестовые сценарии для последующего поэтапного портирования.
 
-Небезопасный `new Function` из donor escape hatch не включается в продукт. Замена определена в design и не реализована одним лишь указанием источника.
+Небезопасный `new Function` из donor escape hatch не включается в продукт. Characterization baseline сохраняет только orchestration semantics через обязательную dependency injection; безопасная замена определена в design и не реализована одним лишь указанием источника.
 
 ## Как поддерживать реестр
 

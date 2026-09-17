@@ -21,8 +21,10 @@ src/lib/adapters/officeWorkbook.ts, src/lib/adapters/types.ts,
 src/lib/types/workbook.ts and src/lib/excel/a1.ts into
 addin/src/excel/office-workbook-adapter.ts, types.ts and a1.ts. The adapted
 code adds real Excel grid validation, absolute-A1 handling, matrix writes,
-mixed value/formula routing and literal-text protection. It does not include
-the donor's executeOfficeJs/new Function path.
+mixed value/formula routing and literal-text protection. A characterization-
+only adapter also preserves the donor executeOfficeJs sequencing, nullish
+fallback, and JSON-cloning behavior for tests. It does not include the donor's
+new Function evaluator and is not registered by the production taskpane.
 
 No LICENSE, COPYING or NOTICE file was found in the inspected upstream
 revision. The project owner reported that they contacted the author and that

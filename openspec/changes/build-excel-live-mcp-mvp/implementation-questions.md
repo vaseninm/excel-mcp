@@ -414,3 +414,10 @@
 
 - Добавлен opt-in `excelintegration` test, который покрывает все публичные object actions через MCP → relay → Add-in → Excel, и versioned matrix, отделяющая поддерживаемые действия, schema-boundary exclusions и явные capability errors.
 - Live-прогон пока не является evidence: macOS заблокирована, автоматический доступ к Excel недоступен, а порты 3000/3001 заняты посторонними Node dev servers. Workbook, sideload manifest, trust store и запущенные процессы не изменялись. Пункт 11.6 остаётся открытым до успешного прогона в новой disposable workbook и замены pending-ячеек матрицы фактическими версиями Excel/Office.js и результатами.
+
+## 2026-09-18 — task 12.1
+
+- **Согласовано пользователем в режиме продолжения реализации.** Из зафиксированной ревизии `open-excel` перенесены только наблюдаемые границы `executeOfficeJs`: один `Excel.run`, точная передача кода и host context в runtime, ожидание runtime, финальный `context.sync()`, nullish fallback и JSON clone результата. Сам donor `new Function` не перенесён; baseline требует явно injected runtime и не имеет default evaluator.
+- Characterization module не импортируется production taskpane и не регистрируется как handler. Tests фиксируют порядок, сериализацию, runtime/sync failures, несериализуемый result после sync, отсутствие `eval`/`Function` и отсутствие публикации. Это не sandbox и не продуктовый escape hatch; реализация начинается с Acorn/interpreter в 12.2.
+- **Найденный дефект, не исправлен без отдельного согласования:** `internal/cli/run.go` пока публикует только 10 handlers и не включает уже реализованные `modify_sheet`, `modify_structure`, `modify_object`, `recalculate` и integration-gated `copy_range`. Поэтому прямые integration tests могут собрать handler вручную, но обычный `excel-live-mcp mcp` ещё не публикует эти готовые tools. Нужно отдельно согласовать расширение CLI handler list и его regression test.
+- Полный `npm run check` проходит: 422/422 Add-in tests, весь Go suite, lint, typecheck и production build.
