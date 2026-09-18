@@ -106,11 +106,12 @@ func TestRegistryBindsOneOperationAtomically(t *testing.T) {
 		t.Fatalf("different client error = %v", err)
 	}
 
-	// Once bound before expiry, the same operation may finish its journal race
-	// after the wall clock crosses expiry. New operations remain forbidden.
+	// A known repeat is authorized by the journal before Bind. The token registry
+	// itself must never authorize fresh delivery after expiry, even when the
+	// operation id was previously bound but never reserved.
 	now = now.Add(time.Minute)
-	if err := registry.Bind(token, claims, "operation-a"); err != nil {
-		t.Fatalf("bound operation after expiry: %v", err)
+	if err := registry.Bind(token, claims, "operation-a"); !errors.Is(err, ErrExpired) {
+		t.Fatalf("bound operation after expiry error = %v", err)
 	}
 	second, err := registry.Issue(claims)
 	if err != nil {

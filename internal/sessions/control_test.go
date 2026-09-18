@@ -430,6 +430,63 @@ func TestConfirmedOfficeJsRejectsTokenReuseBeforeDelivery(t *testing.T) {
 	}
 }
 
+func TestConfirmedOfficeJsRejectsMissingExpiredOrSubstitutedConfirmation(t *testing.T) {
+	baseCode := `return 1;`
+	for _, test := range []struct {
+		name      string
+		clientID  string
+		sessionID string
+		code      string
+		token     bool
+		expired   bool
+	}{
+		{name: "force without token", clientID: "client-officejs", sessionID: "session-a", code: baseCode},
+		{name: "expired token", clientID: "client-officejs", sessionID: "session-a", code: baseCode, token: true, expired: true},
+		{name: "substituted code", clientID: "client-officejs", sessionID: "session-a", code: `return 2;`, token: true},
+		{name: "substituted workbook", clientID: "client-officejs", sessionID: "session-b", code: baseCode, token: true},
+		{name: "substituted client", clientID: "client-other", sessionID: "session-a", code: baseCode, token: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			registry := newControlMutationRegistry(t)
+			if err := registry.Register(Workbook{ID: "session-b", ConnectionID: "connection-b", Name: "B.xlsx", ActiveSheet: "Sheet1"}); err != nil {
+				t.Fatal(err)
+			}
+			clock := &fakeClock{now: time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)}
+			tokens, err := confirmation.NewRegistry(confirmation.Config{TTL: time.Minute, Now: clock.Now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			token := ""
+			if test.token {
+				digest := sha256.Sum256([]byte(baseCode))
+				token, err = tokens.Issue(confirmation.Claims{
+					ClientConnectionID: "client-officejs",
+					SessionID:          "session-a",
+					CodeHash:           fmt.Sprintf("%x", digest[:]),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.expired {
+				clock.Advance(time.Minute)
+			}
+			backend := ControlBackend{Registry: registry, ConfirmationTokens: tokens, CommandTimeout: time.Second}
+			submission := confirmedOfficeJsSubmissionForSession("rejected", "operation-rejected", test.clientID, test.sessionID, test.code, token)
+			payload, err := backend.SubmitCommand(context.Background(), submission)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertConfirmationFailure(t, payload, submission)
+			for _, snapshot := range registry.Sessions() {
+				if snapshot.Queued != 0 || snapshot.Active != 0 {
+					t.Fatalf("rejected confirmation created a delivery in %s", snapshot.Workbook.ID)
+				}
+			}
+		})
+	}
+}
+
 func newControlMutationRegistry(t *testing.T) *Registry {
 	t.Helper()
 	store, err := operations.Open(operations.Config{Directory: filepath.Join(t.TempDir(), "operations")})
@@ -465,8 +522,12 @@ func controlMutationSubmissionForOperation(operationSuffix, transportSuffix stri
 }
 
 func confirmedOfficeJsSubmission(transportSuffix, operationID, clientID, code, token string) relay.CommandSubmission {
+	return confirmedOfficeJsSubmissionForSession(transportSuffix, operationID, clientID, "session-a", code, token)
+}
+
+func confirmedOfficeJsSubmissionForSession(transportSuffix, operationID, clientID, sessionID, code, token string) relay.CommandSubmission {
 	correlation := relay.Correlation{
-		RequestID: relay.RequestID("request-" + transportSuffix), SessionID: "session-a", Nonce: relay.Nonce("nonce-" + transportSuffix),
+		RequestID: relay.RequestID("request-" + transportSuffix), SessionID: relay.SessionID(sessionID), Nonce: relay.Nonce("nonce-" + transportSuffix),
 		DeliveryID: relay.DeliveryID("delivery-" + transportSuffix), OperationID: relay.OperationID(operationID),
 	}
 	arguments, _ := json.Marshal(map[string]any{

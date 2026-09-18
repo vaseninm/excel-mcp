@@ -160,6 +160,51 @@ test("confirmed handler rejects missing or mismatched relay confirmation fields"
   assert.equal(calls, 0);
 });
 
+test("full handler keeps destructive code in preview until force is confirmed", async () => {
+  let calls = 0;
+  const handler = createOfficeJsScriptHandler(async () => {
+    calls += 1;
+    return { result: null, result_bytes: 4 };
+  });
+  const outcome = await handler(
+    context({ code: `context.workbook.worksheets.getActiveWorksheet().delete();` }),
+  );
+  assert.equal(outcome.result.requires_confirmation, true);
+  assert.equal(outcome.result.effects, "unknown");
+  assert.equal(calls, 0);
+});
+
+test("confirmation never bypasses parser and sandbox checks", async () => {
+  const originalExcel = globalThis.Excel;
+  let runCalls = 0;
+  globalThis.Excel = {
+    run: async (batch) => {
+      runCalls += 1;
+      return batch({ workbook: {}, sync: async () => undefined });
+    },
+  };
+  try {
+    const handler = createOfficeJsScriptHandler();
+    await assert.rejects(
+      () =>
+        handler({
+          ...context({
+            code: `return globalThis;`,
+            force: true,
+            operation_id: "operation-sandbox",
+            confirmation_token: "confirm-v1.placeholder",
+          }),
+          operationId: "operation-sandbox",
+        }),
+      (error) => error.code === "OFFICEJS_POLICY_VIOLATION",
+    );
+    assert.equal(runCalls, 1);
+  } finally {
+    if (originalExcel === undefined) delete globalThis.Excel;
+    else globalThis.Excel = originalExcel;
+  }
+});
+
 test("preview handler stays detached from the production taskpane", async () => {
   const taskpaneSource = await readFile(
     new URL("../src/taskpane/main.ts", import.meta.url),

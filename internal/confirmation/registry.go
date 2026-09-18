@@ -68,15 +68,15 @@ func (registry *Registry) Bind(token string, claims Claims, operationID string) 
 	if item.claims != claims {
 		return ErrBindingMismatch
 	}
+	if !now.Before(item.expiresAt) {
+		delete(registry.items, token)
+		return ErrExpired
+	}
 	if item.operationID != "" {
 		if item.operationID == operationID {
 			return nil
 		}
 		return ErrOperationMismatch
-	}
-	if !now.Before(item.expiresAt) {
-		delete(registry.items, token)
-		return ErrExpired
 	}
 	item.operationID = operationID
 	registry.items[token] = item

@@ -102,6 +102,10 @@ func (backend ControlBackend) SubmitCommand(ctx context.Context, submission rela
 		kind = relay.KindMutation
 		recovery = operations.UnavailableRecovery(operations.RecoveryReasonSnapshotNotRegistered)
 	}
+	confirmedOfficeJs, err := confirmedOfficeJsArguments(submission)
+	if err != nil {
+		return confirmationFailureResult(submission)
+	}
 	journalArguments, err := operationJournalArguments(submission)
 	if err != nil {
 		return nil, relay.ErrTransportUnavailable
@@ -113,10 +117,6 @@ func (backend ControlBackend) SubmitCommand(ctx context.Context, submission rela
 		Tool:        submission.Tool,
 		Arguments:   journalArguments,
 		Recovery:    recovery,
-	}
-	confirmedOfficeJs, err := confirmedOfficeJsArguments(submission)
-	if err != nil {
-		return confirmationFailureResult(submission)
 	}
 	if confirmedOfficeJs != nil {
 		request.Recovery = operations.UnavailableRecovery(operations.RecoveryReasonNotSupported)
