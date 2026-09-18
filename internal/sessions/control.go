@@ -2,10 +2,13 @@ package sessions
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
+	"excel-mcp/internal/confirmation"
 	"excel-mcp/internal/operations"
 	"excel-mcp/internal/protocol"
 	"excel-mcp/internal/relay"
@@ -16,8 +19,13 @@ const defaultControlCommandTimeout = 30 * time.Second
 // ControlBackend adapts Registry to relay.ControlBackend. It contains no
 // selected-workbook state: every submission is already bound to one session.
 type ControlBackend struct {
-	Registry       *Registry
-	CommandTimeout time.Duration
+	Registry           *Registry
+	CommandTimeout     time.Duration
+	ConfirmationTokens ConfirmationTokenIssuer
+}
+
+type ConfirmationTokenIssuer interface {
+	Issue(confirmation.Claims) (string, error)
 }
 
 func (backend ControlBackend) ListSessions(ctx context.Context) ([]relay.ControlSession, error) {
@@ -139,7 +147,76 @@ func (backend ControlBackend) SubmitCommand(ctx context.Context, submission rela
 		}
 		return nil, mapTransportError(err)
 	}
-	return append([]byte(nil), result.Payload...), nil
+	payload := append([]byte(nil), result.Payload...)
+	if submission.Tool == "execute_officejs" {
+		return backend.decorateOfficeJsPreview(payload, submission)
+	}
+	return payload, nil
+}
+
+func (backend ControlBackend) decorateOfficeJsPreview(payload []byte, submission relay.CommandSubmission) ([]byte, error) {
+	var arguments struct {
+		Code  string `json:"code"`
+		Force bool   `json:"force"`
+	}
+	if json.Unmarshal(submission.Arguments, &arguments) != nil || arguments.Code == "" {
+		return nil, relay.ErrTransportUnavailable
+	}
+	if arguments.Force {
+		return payload, nil
+	}
+
+	var envelope struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			RequiresConfirmation bool   `json:"requires_confirmation"`
+			Session              string `json:"session"`
+			Scope                string `json:"scope"`
+			RestoreSupported     bool   `json:"restore_supported"`
+			Effects              string `json:"effects"`
+			CodeHash             string `json:"code_hash"`
+			ConfirmationToken    string `json:"confirmation_token"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(payload, &envelope) != nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	if !envelope.OK {
+		return payload, nil
+	}
+	digest := sha256.Sum256([]byte(arguments.Code))
+	codeHash := fmt.Sprintf("%x", digest[:])
+	preview := envelope.Result
+	if !preview.RequiresConfirmation || preview.Session != string(submission.Correlation.SessionID) ||
+		preview.Scope != "workbook" || preview.RestoreSupported || preview.Effects != "unknown" ||
+		preview.CodeHash != codeHash || preview.ConfirmationToken != "relay-pending" || backend.ConfirmationTokens == nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+
+	token, err := backend.ConfirmationTokens.Issue(confirmation.Claims{
+		ClientConnectionID: submission.ClientConnectionID,
+		SessionID:          string(submission.Correlation.SessionID),
+		CodeHash:           codeHash,
+	})
+	if err != nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+
+	var object map[string]any
+	if json.Unmarshal(payload, &object) != nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	result, ok := object["result"].(map[string]any)
+	if !ok {
+		return nil, relay.ErrTransportUnavailable
+	}
+	result["code_hash"] = codeHash
+	result["confirmation_token"] = token
+	decorated, err := json.Marshal(object)
+	if err != nil || protocol.ValidateResult(decorated) != nil {
+		return nil, relay.ErrTransportUnavailable
+	}
+	return decorated, nil
 }
 
 func correlateCachedResult(payload []byte, correlation relay.Correlation) ([]byte, error) {

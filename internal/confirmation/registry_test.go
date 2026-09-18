@@ -1,0 +1,82 @@
+package confirmation
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRegistryIssuesOpaqueShortLivedClaims(t *testing.T) {
+	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
+	registry, err := NewRegistry(Config{
+		Random: bytes.NewReader(bytes.Repeat([]byte{7}, tokenBytes)),
+		TTL:    time.Minute,
+		Now:    func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := Claims{
+		ClientConnectionID: "client-a",
+		SessionID:          "session-a",
+		CodeHash:           strings.Repeat("a", 64),
+	}
+	token, err := registry.Issue(claims)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if token != "confirm-v1.BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc" {
+		t.Fatalf("token = %q", token)
+	}
+	resolved, err := registry.Resolve(token)
+	if err != nil || resolved != claims {
+		t.Fatalf("Resolve = (%+v, %v)", resolved, err)
+	}
+	now = now.Add(time.Minute)
+	if _, err := registry.Resolve(token); !errors.Is(err, ErrExpired) {
+		t.Fatalf("expired Resolve error = %v", err)
+	}
+}
+
+func TestRegistryValidatesInputsAndCleansExpiredItems(t *testing.T) {
+	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
+	registry, err := NewRegistry(Config{
+		Random: bytes.NewReader(bytes.Repeat([]byte{9}, tokenBytes)),
+		TTL:    time.Second,
+		Now:    func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := Claims{"client-a", "session-a", strings.Repeat("b", 64)}
+	for _, claims := range []Claims{
+		{},
+		{" client", "session-a", strings.Repeat("b", 64)},
+		{"client-a", "session-a", strings.Repeat("B", 64)},
+	} {
+		if _, err := registry.Issue(claims); !errors.Is(err, ErrInvalidClaims) {
+			t.Fatalf("Issue(%+v) error = %v", claims, err)
+		}
+	}
+	if _, err := registry.Issue(valid); err != nil {
+		t.Fatal(err)
+	}
+	if removed := registry.Cleanup(now.Add(time.Second)); removed != 1 {
+		t.Fatalf("Cleanup removed = %d", removed)
+	}
+	if _, err := registry.Resolve("bad"); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("invalid Resolve error = %v", err)
+	}
+	if _, err := NewRegistry(Config{TTL: -time.Second}); err == nil {
+		t.Fatal("negative TTL was accepted")
+	}
+	empty, err := NewRegistry(Config{Random: bytes.NewReader(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := empty.Issue(valid); err == nil {
+		t.Fatal("Issue succeeded without random bytes")
+	}
+}

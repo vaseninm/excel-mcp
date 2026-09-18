@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"excel-mcp/internal/auth"
+	"excel-mcp/internal/confirmation"
 	"excel-mcp/internal/operations"
 	"excel-mcp/internal/pagination"
 	"excel-mcp/internal/recovery"
@@ -40,6 +41,7 @@ type ServeConfig struct {
 	RegistryCleanupInterval time.Duration
 	JournalCleanupInterval  time.Duration
 	CommandTimeout          time.Duration
+	ConfirmationTTL         time.Duration
 	CursorTTL               time.Duration
 	RangeMaxCells           int
 	RangeMaxBytes           int
@@ -51,6 +53,7 @@ type ServeRuntime struct {
 	server                  *relay.HTTPServer
 	registry                *sessions.Registry
 	journal                 *operations.Journal
+	confirmationTokens      *confirmation.Registry
 	cursors                 *pagination.Store
 	keyring                 *auth.Keyring
 	lock                    *serveLock
@@ -69,7 +72,7 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 	if config.Address == "" {
 		config.Address = DefaultServeAddress
 	}
-	if config.RegistryCleanupInterval < 0 || config.JournalCleanupInterval < 0 || config.CommandTimeout < 0 || config.CursorTTL < 0 || config.RangeMaxCells < 0 || config.RangeMaxBytes < 0 {
+	if config.RegistryCleanupInterval < 0 || config.JournalCleanupInterval < 0 || config.CommandTimeout < 0 || config.ConfirmationTTL < 0 || config.CursorTTL < 0 || config.RangeMaxCells < 0 || config.RangeMaxBytes < 0 {
 		return nil, errors.New("serve intervals and timeout cannot be negative")
 	}
 	if config.RegistryCleanupInterval == 0 {
@@ -134,6 +137,10 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("create restore token issuer: %w", err)
 	}
+	confirmationTokens, err := confirmation.NewRegistry(confirmation.Config{TTL: config.ConfirmationTTL})
+	if err != nil {
+		return nil, fmt.Errorf("create confirmation token registry: %w", err)
+	}
 
 	transport, err := relay.NewTransportHTTPHandler(relay.TransportHTTPConfig{
 		Backend:              sessions.TransportBackend{Registry: registry},
@@ -145,7 +152,10 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 		return nil, fmt.Errorf("create Add-in transport: %w", err)
 	}
 	control, err := relay.NewControlHTTPHandler(relay.ControlHTTPConfig{
-		Backend:         sessions.ControlBackend{Registry: registry, CommandTimeout: config.CommandTimeout},
+		Backend: sessions.ControlBackend{
+			Registry: registry, CommandTimeout: config.CommandTimeout,
+			ConfirmationTokens: confirmationTokens,
+		},
 		BearerValidator: pairing,
 	})
 	if err != nil {
@@ -194,6 +204,7 @@ func NewServeRuntime(config ServeConfig) (_ *ServeRuntime, returnErr error) {
 		server:                  server,
 		registry:                registry,
 		journal:                 journal,
+		confirmationTokens:      confirmationTokens,
 		cursors:                 cursorStore,
 		keyring:                 keyring,
 		lock:                    lock,

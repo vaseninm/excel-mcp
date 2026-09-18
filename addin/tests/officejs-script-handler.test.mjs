@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { loadBridgeModule } from "./helpers/load-module.mjs";
+
+const { validateResult } = await loadBridgeModule("src/bridge/protocol.ts");
+const { createOfficeJsScriptPreviewHandler, RELAY_PENDING_CONFIRMATION_TOKEN } =
+  await loadBridgeModule("src/excel/officejs-script-handler.ts");
+
+function context(argumentsValue) {
+  return {
+    args: argumentsValue,
+    session: "session-book",
+    tool: "execute_officejs",
+    requestId: "request-preview",
+    nonce: "nonce-preview",
+    deliveryId: "delivery-preview",
+  };
+}
+
+test("every valid script gets a schema-valid workbook preview without Excel execution", async () => {
+  const originalExcel = globalThis.Excel;
+  let runCalls = 0;
+  globalThis.Excel = {
+    run: async () => {
+      runCalls += 1;
+    },
+  };
+  try {
+    const handler = createOfficeJsScriptPreviewHandler();
+    for (const code of [
+      `return context.workbook.getSelectedRange().address;`,
+      `context.workbook.worksheets.getActiveWorksheet().delete();`,
+    ]) {
+      const outcome = await handler(context({ code }));
+      assert.deepEqual(outcome.result, {
+        requires_confirmation: true,
+        session: "session-book",
+        scope: "workbook",
+        summary: "Confirm the exact restricted Office.js script for this workbook",
+        restore_supported: false,
+        effects: "unknown",
+        code_hash: outcome.result.code_hash,
+        confirmation_token: RELAY_PENDING_CONFIRMATION_TOKEN,
+      });
+      assert.match(outcome.result.code_hash, /^[a-f0-9]{64}$/);
+      assert.equal(
+        validateResult({
+          version: "1.0.0",
+          id: "request-preview",
+          session: "session-book",
+          nonce: "nonce-preview",
+          delivery_id: "delivery-preview",
+          ok: true,
+          result: outcome.result,
+        }).valid,
+        true,
+      );
+    }
+    assert.equal(runCalls, 0);
+  } finally {
+    if (originalExcel === undefined) delete globalThis.Excel;
+    else globalThis.Excel = originalExcel;
+  }
+});
+
+test("preview validates the AST and never accepts force execution", async () => {
+  const handler = createOfficeJsScriptPreviewHandler();
+  await assert.rejects(
+    () => handler(context({ code: `while (true) {}` })),
+    (error) => error.code === "OFFICEJS_UNSUPPORTED_SYNTAX",
+  );
+  await assert.rejects(
+    () =>
+      handler(
+        context({
+          code: `return 1;`,
+          force: true,
+          operation_id: "operation-preview",
+          confirmation_token: "confirm-placeholder",
+        }),
+      ),
+    (error) => error.code === "DESTRUCTIVE_CONFIRMATION_REQUIRED",
+  );
+});
+
+test("preview handler stays detached from the production taskpane", async () => {
+  const taskpaneSource = await readFile(
+    new URL("../src/taskpane/main.ts", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(taskpaneSource, /officejs-script-handler|execute_officejs/i);
+});
