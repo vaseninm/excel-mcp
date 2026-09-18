@@ -6,6 +6,7 @@ import { loadBridgeModule } from "./helpers/load-module.mjs";
 const {
   DEFAULT_OFFICEJS_SCRIPT_RESULT_BYTE_LIMIT,
   OFFICEJS_SCRIPT_SYNC_PLAN,
+  OfficeJsScriptBudget,
   executeRestrictedOfficeJs,
 } = await loadBridgeModule("src/excel/officejs-script.ts");
 
@@ -26,6 +27,7 @@ function fakeExecution(options = {}) {
     set values(next) {
       events.push(["range.values", next]);
       values = next;
+      options.onValuesSet?.();
     },
     load(selection) {
       events.push(["range.load", selection]);
@@ -44,6 +46,7 @@ function fakeExecution(options = {}) {
     workbook,
     async sync() {
       events.push(["context.sync"]);
+      await options.onSync?.();
       if (options.syncError) throw options.syncError;
     },
   };
@@ -146,6 +149,39 @@ test("interpreter failure never triggers the executor final sync", async () => {
         phase: "execute",
         mutationOutcome: "unknown",
         message: /Global 'unavailableGlobal' is not available/,
+      }),
+  );
+  assert.deepEqual(fake.events, [["workbook.getSelectedRange"], ["range.values", [[9]]]]);
+});
+
+test("deadline after a pending write stops before any hidden final sync", async () => {
+  let now = 0;
+  const fake = fakeExecution({
+    onValuesSet() {
+      now = 11;
+    },
+  });
+  const budget = new OfficeJsScriptBudget({
+    now: () => now,
+    limits: { deadlineMs: 10 },
+  });
+
+  await assert.rejects(
+    () =>
+      executeRestrictedOfficeJs(
+        `
+          const range = context.workbook.getSelectedRange();
+          range.values = [[9]];
+          return 1;
+        `,
+        { run: fake.run, budget },
+      ),
+    (error) =>
+      assertExecutionError(error, {
+        code: "SCRIPT_BUDGET_EXCEEDED",
+        phase: "execute",
+        mutationOutcome: "unknown",
+        message: /deadline budget/,
       }),
   );
   assert.deepEqual(fake.events, [["workbook.getSelectedRange"], ["range.values", [[9]]]]);
@@ -306,6 +342,31 @@ test("final sync failures are normalized with an unknown mutation outcome", asyn
         mutationOutcome: "unknown",
         message: /sync failed/,
         officeCode: "GeneralException",
+      }),
+  );
+  assert.deepEqual(fake.events, [["context.sync"]]);
+});
+
+test("deadline reached during final sync is reported as an unknown outcome", async () => {
+  let now = 0;
+  const fake = fakeExecution({
+    onSync() {
+      now = 11;
+    },
+  });
+  const budget = new OfficeJsScriptBudget({
+    now: () => now,
+    limits: { deadlineMs: 10 },
+  });
+
+  await assert.rejects(
+    () => executeRestrictedOfficeJs("return 1;", { run: fake.run, budget }),
+    (error) =>
+      assertExecutionError(error, {
+        code: "SCRIPT_BUDGET_EXCEEDED",
+        phase: "final_sync",
+        mutationOutcome: "unknown",
+        message: /deadline budget/,
       }),
   );
   assert.deepEqual(fake.events, [["context.sync"]]);

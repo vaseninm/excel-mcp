@@ -4,6 +4,7 @@ import test from "node:test";
 import { loadBridgeModule } from "./helpers/load-module.mjs";
 
 const { validateResult } = await loadBridgeModule("src/bridge/protocol.ts");
+const { Dispatcher } = await loadBridgeModule("src/bridge/dispatcher.ts");
 const {
   createOfficeJsScriptHandler,
   createOfficeJsScriptPreviewHandler,
@@ -203,6 +204,47 @@ test("confirmation never bypasses parser and sandbox checks", async () => {
     if (originalExcel === undefined) delete globalThis.Excel;
     else globalThis.Excel = originalExcel;
   }
+});
+
+test("dispatcher holds the workbook queue until confirmed Office.js execution settles", async () => {
+  const calls = [];
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const handler = createOfficeJsScriptHandler(async (code) => {
+    calls.push(`start:${code}`);
+    if (code === "return 1;") await firstGate;
+    calls.push(`end:${code}`);
+    return { result: Number(code.at(-2)), result_bytes: 1 };
+  });
+  const dispatcher = new Dispatcher({ execute_officejs: handler });
+  const command = (id, operationId, code) => ({
+    version: "1.0.0",
+    id,
+    session: "session-book",
+    tool: "execute_officejs",
+    arguments: {
+      code,
+      force: true,
+      operation_id: operationId,
+      confirmation_token: "confirm-v1.placeholder",
+    },
+    nonce: `nonce-${id}`,
+    delivery_id: `delivery-${id}`,
+    operation_id: operationId,
+  });
+
+  const first = dispatcher.dispatch(command("request-1", "operation-1", "return 1;"));
+  const second = dispatcher.dispatch(command("request-2", "operation-2", "return 2;"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ["start:return 1;"]);
+
+  releaseFirst();
+  const [firstResult, secondResult] = await Promise.all([first, second]);
+  assert.equal(firstResult.ok, true);
+  assert.equal(secondResult.ok, true);
+  assert.deepEqual(calls, ["start:return 1;", "end:return 1;", "start:return 2;", "end:return 2;"]);
 });
 
 test("preview handler stays detached from the production taskpane", async () => {

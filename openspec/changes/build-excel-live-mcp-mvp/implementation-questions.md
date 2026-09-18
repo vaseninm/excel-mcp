@@ -487,3 +487,10 @@
 - Direct и computed `constructor`/`prototype`/`__proto__` остаются запрещены после вычисления alias. Дополнительный сценарий получает opaque range handle из host call, собирает `constructor` конкатенацией и доказывает rejection до host getter; native object/prototype не раскрывается.
 - Инъецированные малые trusted ceilings доказывают исчерпание step, cumulative iteration, host-call, explicit-cell и local-data budgets. Host-call overflow останавливается до `prepareCall`; post-await deadline останавливает сценарий до следующего host call. Existing executor tests подтверждают oversized result после sync с честным `applied`, а handle/cycle results не сериализуются.
 - Targeted interpreter/host/executor suites, lint и typecheck проходят. Полный workspace regression на том же implementation state прошёл в 12.9; task 12.10 добавляет только adversarial assertions.
+
+## 2026-09-18 — task 12.11 (частично)
+
+- Автоматические tests доказали stop-before-sync: после постановки range write в Office.js batch истечение deadline завершает interpreter с `SCRIPT_BUDGET_EXCEEDED`, `phase: execute`, `mutationOutcome: unknown`, и executor не вызывает скрытый final `context.sync()`.
+- Отдельный сценарий переводит monotonic clock через deadline внутри уже начатого final sync. Executor дожидается завершения неотменяемого Office.js promise, после sync повторно проверяет budget и возвращает `SCRIPT_BUDGET_EXCEEDED`, `phase: final_sync`, `mutationOutcome: unknown`.
+- Office.js-specific dispatcher test удерживает общую workbook queue до фактического settle первого confirmed handler promise; второй mutation не начинает executor раньше. Границы языка, host allowlist, budgets, confirmation, sync plan и outcome semantics опубликованы в `docs/officejs-interpreter.md`.
+- **Task 12.11 остаётся незакрытой:** opt-in Mac integration scenario в disposable workbook ещё не выполнен и версии Excel/Office.js не зафиксированы. До этого production taskpane по-прежнему не регистрирует `execute_officejs`; публикацию handler нельзя считать разрешённой.
