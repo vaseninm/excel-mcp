@@ -1,6 +1,8 @@
 import { createOfficeJsScriptHost } from "./officejs-script-host";
 import {
   executeParsedOfficeJsScript,
+  OFFICEJS_SCRIPT_BUDGETS,
+  OfficeJsScriptBudget,
   OfficeJsScriptError,
   type OfficeJsScriptErrorCode,
   parseOfficeJsScript,
@@ -19,6 +21,8 @@ export type OfficeJsScriptMutationOutcome = "not_applied" | "unknown" | "applied
 export interface RestrictedOfficeJsExecutorOptions {
   readonly run?: ExcelBatchRunner;
   readonly resultByteLimit?: number;
+  /** Test/trusted host injection only; command arguments cannot supply it. */
+  readonly budget?: OfficeJsScriptBudget;
 }
 
 export interface RestrictedOfficeJsExecutionResult {
@@ -64,14 +68,20 @@ export async function executeRestrictedOfficeJs(
   source: string,
   options: RestrictedOfficeJsExecutorOptions = {},
 ): Promise<RestrictedOfficeJsExecutionResult> {
-  const resultByteLimit = options.resultByteLimit ?? DEFAULT_OFFICEJS_SCRIPT_RESULT_BYTE_LIMIT;
+  const requestedResultByteLimit = options.resultByteLimit ?? OFFICEJS_SCRIPT_BUDGETS.resultBytes;
+  const resultByteLimit = Math.min(
+    requestedResultByteLimit,
+    DEFAULT_OFFICEJS_SCRIPT_RESULT_BYTE_LIMIT,
+  );
   if (!Number.isSafeInteger(resultByteLimit) || resultByteLimit <= 0) {
     throw new TypeError("resultByteLimit must be a positive safe integer");
   }
 
+  const budget = options.budget ?? new OfficeJsScriptBudget();
   let program: ReturnType<typeof parseOfficeJsScript>;
   try {
     program = parseOfficeJsScript(source);
+    budget.check(program);
   } catch (error) {
     throw normalizeExecutionError(error, "parse", "not_applied");
   }
@@ -82,13 +92,15 @@ export async function executeRestrictedOfficeJs(
       const host = createOfficeJsScriptHost(context);
       let scriptResult: ScriptValue;
       try {
-        scriptResult = await executeParsedOfficeJsScript(program, host);
+        scriptResult = await executeParsedOfficeJsScript(program, { ...host, budget });
       } catch (error) {
         throw normalizeExecutionError(error, "execute", "unknown");
       }
 
       try {
+        budget.check(program);
         await context.sync();
+        budget.check(program);
       } catch (error) {
         throw normalizeExecutionError(error, "final_sync", "unknown");
       }

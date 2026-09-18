@@ -5,6 +5,8 @@ import { loadBridgeModule } from "./helpers/load-module.mjs";
 
 const {
   SCRIPT_UNDEFINED,
+  OFFICEJS_SCRIPT_BUDGETS,
+  OfficeJsScriptBudget,
   SUPPORTED_OFFICEJS_SCRIPT_NODES,
   ScriptArrayValue,
   ScriptRecordValue,
@@ -40,6 +42,104 @@ test("interpreter executes typed locals, blocks, assignments, conditionals and f
   `);
 
   assert.deepEqual(plain(result), { total: 7, label: "after", count: 4 });
+});
+
+test("published source and AST budgets fail before recursive validation", () => {
+  assert.throws(
+    () => parseOfficeJsScript(" ".repeat(OFFICEJS_SCRIPT_BUDGETS.sourceBytes + 1)),
+    (error) => assertScriptError(error, "SCRIPT_BUDGET_EXCEEDED", /source/i),
+  );
+  const tooManyNodes = `let value = 0;${"value = 1;".repeat(3_500)}`;
+  assert.throws(
+    () => parseOfficeJsScript(tooManyNodes),
+    (error) => assertScriptError(error, "SCRIPT_BUDGET_EXCEEDED", /AST node/i),
+  );
+  const tooDeep = `return ${"[".repeat(70)}0${"]".repeat(70)};`;
+  assert.throws(
+    () => parseOfficeJsScript(tooDeep),
+    (error) => assertScriptError(error, "SCRIPT_BUDGET_EXCEEDED", /AST depth/i),
+  );
+});
+
+test("runtime budgets yield, stop iterations, host calls, cells, local data and late awaits", async () => {
+  let yields = 0;
+  await assert.rejects(
+    () =>
+      executeOfficeJsScript("let total = 0; total += 1; total += 1; return total;", {
+        budget: new OfficeJsScriptBudget({
+          limits: { steps: 8, yieldEverySteps: 2 },
+          yieldNow: async () => {
+            yields += 1;
+          },
+        }),
+      }),
+    (error) => assertScriptError(error, "SCRIPT_BUDGET_EXCEEDED", /step/i),
+  );
+  assert.equal(yields > 0, true);
+
+  await assert.rejects(
+    () =>
+      executeOfficeJsScript("for (const value of [1, 2, 3]) { let copy = value; }", {
+        budget: new OfficeJsScriptBudget({ limits: { iterations: 2 } }),
+      }),
+    (error) => assertScriptError(error, "SCRIPT_BUDGET_EXCEEDED", /iteration/i),
+  );
+
+  const sheet = Object.freeze({ kind: "host", type: "worksheet", id: "sheet-1" });
+  let prepared = 0;
+  const host = {
+    isHandle: (value) => value === sheet,
+    get: () => SCRIPT_UNDEFINED,
+    set: () => {},
+    prepareCall: () => {
+      prepared += 1;
+      return { kind: "value", invoke: () => SCRIPT_UNDEFINED };
+    },
+  };
+  await assert.rejects(
+    () =>
+      executeOfficeJsScript('sheet.getRange("A1:Z500");', {
+        bindings: { sheet },
+        host,
+      }),
+    (error) => assertScriptError(error, "SCRIPT_BUDGET_EXCEEDED", /cell/i),
+  );
+  assert.equal(prepared, 0);
+
+  await assert.rejects(
+    () =>
+      executeOfficeJsScript('return "0123456789" + "abcdefghij";', {
+        budget: new OfficeJsScriptBudget({ limits: { localDataBytes: 30 } }),
+      }),
+    (error) => assertScriptError(error, "SCRIPT_BUDGET_EXCEEDED", /local data/i),
+  );
+
+  let now = 0;
+  let lateCalls = 0;
+  const contextHandle = Object.freeze({ kind: "host", type: "context", id: "context-1" });
+  const lateHost = {
+    isHandle: (value) => value === contextHandle,
+    get: () => SCRIPT_UNDEFINED,
+    set: () => {},
+    prepareCall: (_handle, property) => ({
+      kind: "awaitable",
+      async invoke() {
+        lateCalls += 1;
+        if (property === "first") now = 11;
+        return SCRIPT_UNDEFINED;
+      },
+    }),
+  };
+  await assert.rejects(
+    () =>
+      executeOfficeJsScript("await context.first(); await context.second();", {
+        bindings: { context: contextHandle },
+        host: lateHost,
+        budget: new OfficeJsScriptBudget({ now: () => now, limits: { deadlineMs: 10 } }),
+      }),
+    (error) => assertScriptError(error, "SCRIPT_BUDGET_EXCEEDED", /deadline/i),
+  );
+  assert.equal(lateCalls, 1);
 });
 
 test("interpreter keeps records prototype-free and supports safe computed local access", async () => {

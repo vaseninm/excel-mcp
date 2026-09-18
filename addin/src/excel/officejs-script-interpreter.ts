@@ -76,6 +76,100 @@ export class OfficeJsScriptError extends Error {
 export interface OfficeJsScriptOptions {
   readonly bindings?: Readonly<Record<string, ScriptValue>>;
   readonly host?: ScriptHostRuntime;
+  /** Trusted runtime state; never populated from execute_officejs arguments. */
+  readonly budget?: OfficeJsScriptBudget;
+}
+
+export const OFFICEJS_SCRIPT_BUDGETS = Object.freeze({
+  sourceBytes: 64 * 1024,
+  astNodes: 10_000,
+  astDepth: 64,
+  steps: 100_000,
+  iterations: 1_000,
+  hostCalls: 1_000,
+  addressedCells: 10_000,
+  localDataBytes: 4 * 1024 * 1024,
+  resultBytes: 1024 * 1024,
+  deadlineMs: 10_000,
+  yieldEverySteps: 1_000,
+});
+
+export interface OfficeJsScriptBudgetConfig {
+  readonly now?: () => number;
+  readonly yieldNow?: () => Promise<void>;
+  readonly limits?: Partial<typeof OFFICEJS_SCRIPT_BUDGETS>;
+}
+
+/** Shared, fail-closed meter for one interpreter run. */
+export class OfficeJsScriptBudget {
+  readonly #now: () => number;
+  readonly #yieldNow: () => Promise<void>;
+  readonly #limits: typeof OFFICEJS_SCRIPT_BUDGETS;
+  readonly #deadline: number;
+  #steps = 0;
+  #iterations = 0;
+  #hostCalls = 0;
+  #addressedCells = 0;
+  #localDataBytes = 0;
+  #active = true;
+
+  constructor(config: OfficeJsScriptBudgetConfig = {}) {
+    this.#now = config.now ?? monotonicNow;
+    this.#yieldNow = config.yieldNow ?? yieldToEventLoop;
+    this.#limits = Object.freeze({ ...OFFICEJS_SCRIPT_BUDGETS, ...config.limits });
+    this.#deadline = this.#now() + this.#limits.deadlineMs;
+  }
+
+  async step(node: Node): Promise<void> {
+    this.check(node);
+    this.#steps += 1;
+    if (this.#steps > this.#limits.steps) this.#exceeded("interpreter step", node);
+    if (this.#steps % this.#limits.yieldEverySteps === 0) {
+      await this.#yieldNow();
+      this.check(node);
+    }
+  }
+
+  iteration(node: Node): void {
+    this.check(node);
+    this.#iterations += 1;
+    if (this.#iterations > this.#limits.iterations) this.#exceeded("iteration", node);
+  }
+
+  hostCall(node: Node): void {
+    this.check(node);
+    this.#hostCalls += 1;
+    if (this.#hostCalls > this.#limits.hostCalls) this.#exceeded("host call", node);
+  }
+
+  addressCells(count: number, node: Node): void {
+    this.check(node);
+    if (!Number.isSafeInteger(count) || count < 0) this.#exceeded("addressed cell", node);
+    this.#addressedCells += count;
+    if (this.#addressedCells > this.#limits.addressedCells) {
+      this.#exceeded("addressed cell", node);
+    }
+  }
+
+  reserveLocalData(bytes: number, node: Node): void {
+    this.check(node);
+    if (!Number.isSafeInteger(bytes) || bytes < 0) this.#exceeded("local data", node);
+    this.#localDataBytes += bytes;
+    if (this.#localDataBytes > this.#limits.localDataBytes) this.#exceeded("local data", node);
+  }
+
+  check(node: Node): void {
+    if (!this.#active || this.#now() >= this.#deadline) this.#exceeded("deadline", node);
+  }
+
+  #exceeded(kind: string, node: Node): never {
+    this.#active = false;
+    throw scriptError(
+      "SCRIPT_BUDGET_EXCEEDED",
+      `Office.js script exceeded its ${kind} budget`,
+      node,
+    );
+  }
 }
 
 const forbiddenProperties = new Set(["constructor", "prototype", "__proto__"]);
@@ -156,10 +250,19 @@ interface MemberReference {
 
 interface EvaluationContext {
   readonly host?: ScriptHostRuntime;
+  readonly budget: OfficeJsScriptBudget;
 }
 
 /** Parses and validates the intentionally small script language. */
 export function parseOfficeJsScript(source: string): Program {
+  const sourceBytes = new TextEncoder().encode(source).byteLength;
+  if (sourceBytes > OFFICEJS_SCRIPT_BUDGETS.sourceBytes) {
+    throw new OfficeJsScriptError(
+      "SCRIPT_BUDGET_EXCEEDED",
+      `Office.js script source exceeds ${OFFICEJS_SCRIPT_BUDGETS.sourceBytes} UTF-8 bytes`,
+      0,
+    );
+  }
   let program: Program;
   try {
     program = parse(source, {
@@ -170,12 +273,20 @@ export function parseOfficeJsScript(source: string): Program {
     });
   } catch (error) {
     const offset = parserOffset(error);
+    if (error instanceof RangeError) {
+      throw new OfficeJsScriptError(
+        "SCRIPT_BUDGET_EXCEEDED",
+        "Office.js script parser depth budget was exceeded",
+        offset,
+      );
+    }
     throw new OfficeJsScriptError(
       "OFFICEJS_UNSUPPORTED_SYNTAX",
       error instanceof Error ? error.message : "The Office.js script could not be parsed",
       offset,
     );
   }
+  validateAstBudgets(program);
   validateNode(program);
   return program;
 }
@@ -185,8 +296,10 @@ export async function executeOfficeJsScript(
   source: string,
   options: OfficeJsScriptOptions = {},
 ): Promise<ScriptValue> {
+  const budget = options.budget ?? new OfficeJsScriptBudget();
   const program = parseOfficeJsScript(source);
-  return executeParsedOfficeJsScript(program, options);
+  budget.check(program);
+  return executeParsedOfficeJsScript(program, { ...options, budget });
 }
 
 /** Executes a program that has already passed the complete syntax whitelist. */
@@ -194,12 +307,15 @@ export async function executeParsedOfficeJsScript(
   program: Program,
   options: OfficeJsScriptOptions = {},
 ): Promise<ScriptValue> {
+  const budget = options.budget ?? new OfficeJsScriptBudget();
+  budget.check(program);
   const environment = new Environment();
   for (const [name, value] of Object.entries(options.bindings ?? {})) {
+    budget.reserveLocalData(estimateScriptValueBytes(value), program);
     environment.declare(name, value, false, program);
   }
   try {
-    await executeStatements(program.body, environment, { host: options.host });
+    await executeStatements(program.body, environment, { host: options.host, budget });
   } catch (signal) {
     if (signal instanceof ReturnSignal) return signal.value;
     throw signal;
@@ -426,6 +542,7 @@ async function executeStatement(
   environment: Environment,
   context: EvaluationContext,
 ): Promise<void> {
+  await context.budget.step(statement);
   switch (statement.type) {
     case "BlockStatement":
       await executeStatements(statement.body, new Environment(environment), context);
@@ -483,6 +600,7 @@ async function executeForOf(
     throw scriptError("OFFICEJS_ERROR", "for...of requires a local array", statement.right);
   }
   for (const value of [...iterable.items]) {
+    context.budget.iteration(statement);
     const iteration = new Environment(environment);
     if (statement.left.type === "VariableDeclaration") {
       const declaration = statement.left.declarations[0];
@@ -502,12 +620,22 @@ async function evaluateExpression(
   context: EvaluationContext,
   awaited: boolean,
 ): Promise<ScriptValue> {
+  await context.budget.step(expression);
   switch (expression.type) {
     case "Identifier":
       return environment.read((expression as Identifier).name, expression);
-    case "Literal":
-      return (expression as Literal).value as null | boolean | number | string;
+    case "Literal": {
+      const value = (expression as Literal).value as null | boolean | number | string;
+      if (typeof value === "string") {
+        context.budget.reserveLocalData(utf8Bytes(value), expression);
+      }
+      return value;
+    }
     case "ArrayExpression": {
+      context.budget.reserveLocalData(
+        32 + (expression as ArrayExpression).elements.length * 8,
+        expression,
+      );
       const items: ScriptValue[] = [];
       for (const item of (expression as ArrayExpression).elements) {
         items.push(await evaluateExpression(item as Expression, environment, context, false));
@@ -515,8 +643,17 @@ async function evaluateExpression(
       return new ScriptArrayValue(items);
     }
     case "ObjectExpression": {
+      const properties = (expression as ObjectExpression).properties;
+      context.budget.reserveLocalData(
+        48 +
+          properties.reduce(
+            (total, item) => total + 16 + utf8Bytes(propertyName(item as Property)),
+            0,
+          ),
+        expression,
+      );
       const entries: Array<readonly [string, ScriptValue]> = [];
-      for (const item of (expression as ObjectExpression).properties) {
+      for (const item of properties) {
         const property = item as Property;
         entries.push([
           propertyName(property),
@@ -576,6 +713,9 @@ async function evaluateBinary(
 ): Promise<ScriptValue> {
   const left = await evaluateExpression(expression.left as Expression, environment, context, false);
   const right = await evaluateExpression(expression.right, environment, context, false);
+  if (expression.operator === "+" && typeof left === "string" && typeof right === "string") {
+    context.budget.reserveLocalData(utf8Bytes(left) + utf8Bytes(right), expression);
+  }
   return applyBinary(expression.operator, left, right, expression);
 }
 
@@ -693,6 +833,8 @@ async function evaluateCall(
   for (const argument of expression.arguments) {
     args.push(await evaluateExpression(argument as Expression, environment, context, false));
   }
+  context.budget.hostCall(expression);
+  chargeKnownCallCells(reference, args, context);
   const invocation = host.prepareCall(
     reference.target as ScriptHostHandle,
     reference.property,
@@ -705,7 +847,10 @@ async function evaluateCall(
       expression,
     );
   }
-  return invocation.invoke();
+  const value = await invocation.invoke();
+  if (invocation.kind === "awaitable") context.budget.check(expression);
+  context.budget.reserveLocalData(estimateScriptValueBytes(value), expression);
+  return value;
 }
 
 async function resolveMember(
@@ -748,7 +893,11 @@ function readMember(reference: MemberReference, context: EvaluationContext): Scr
     return reference.target.length;
   }
   const host = requiredHost(reference.target, context, reference.node);
-  return host.get(reference.target as ScriptHostHandle, reference.property);
+  context.budget.hostCall(reference.node);
+  const value = host.get(reference.target as ScriptHostHandle, reference.property);
+  chargeMatrixCells(value, reference.node, context);
+  context.budget.reserveLocalData(estimateScriptValueBytes(value), reference.node);
+  return value;
 }
 
 function writeMember(
@@ -757,6 +906,9 @@ function writeMember(
   context: EvaluationContext,
 ): void {
   if (reference.target instanceof ScriptRecordValue) {
+    if (!reference.target.fields.has(reference.property)) {
+      context.budget.reserveLocalData(16 + utf8Bytes(reference.property), reference.node);
+    }
     reference.target.fields.set(reference.property, value);
     return;
   }
@@ -772,6 +924,8 @@ function writeMember(
     return;
   }
   const host = requiredHost(reference.target, context, reference.node);
+  context.budget.hostCall(reference.node);
+  chargeMatrixCells(value, reference.node, context);
   host.set(reference.target as ScriptHostHandle, reference.property, value);
 }
 
@@ -852,4 +1006,138 @@ function scriptError(
 function parserOffset(error: unknown): number | undefined {
   if (typeof error !== "object" || error === null || !("pos" in error)) return undefined;
   return typeof error.pos === "number" ? error.pos : undefined;
+}
+
+function validateAstBudgets(program: Program): void {
+  const stack: Array<{ node: Node; depth: number }> = [{ node: program, depth: 1 }];
+  let nodes = 0;
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) break;
+    nodes += 1;
+    if (nodes > OFFICEJS_SCRIPT_BUDGETS.astNodes) {
+      throw scriptError(
+        "SCRIPT_BUDGET_EXCEEDED",
+        "Office.js script AST node budget exceeded",
+        current.node,
+      );
+    }
+    if (current.depth > OFFICEJS_SCRIPT_BUDGETS.astDepth) {
+      throw scriptError(
+        "SCRIPT_BUDGET_EXCEEDED",
+        "Office.js script AST depth budget exceeded",
+        current.node,
+      );
+    }
+    for (const value of Object.values(current.node)) {
+      if (Array.isArray(value)) {
+        for (let index = value.length - 1; index >= 0; index -= 1) {
+          const child = value[index];
+          if (isAstNode(child)) stack.push({ node: child, depth: current.depth + 1 });
+        }
+      } else if (isAstNode(value)) {
+        stack.push({ node: value, depth: current.depth + 1 });
+      }
+    }
+  }
+}
+
+function isAstNode(value: unknown): value is Node {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { type?: unknown }).type === "string" &&
+    typeof (value as { start?: unknown }).start === "number"
+  );
+}
+
+function estimateScriptValueBytes(value: ScriptValue): number {
+  const stack: ScriptValue[] = [value];
+  const seen = new Set<ScriptArrayValue | ScriptRecordValue>();
+  let bytes = 0;
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (item === undefined || item === null) continue;
+    if (typeof item === "string") {
+      bytes += utf8Bytes(item);
+      continue;
+    }
+    if (typeof item === "number" || typeof item === "boolean") continue;
+    if (item.kind === "undefined" || item.kind === "host") continue;
+    if (seen.has(item)) continue;
+    seen.add(item);
+    if (item instanceof ScriptArrayValue) {
+      bytes += 32 + item.items.length * 8;
+      stack.push(...item.items);
+      continue;
+    }
+    bytes += 48 + item.fields.size * 16;
+    for (const [key, child] of item.fields) {
+      bytes += utf8Bytes(key);
+      stack.push(child);
+    }
+  }
+  return bytes;
+}
+
+function chargeMatrixCells(value: ScriptValue, node: Node, context: EvaluationContext): void {
+  if (!(value instanceof ScriptArrayValue)) return;
+  let cells = 0;
+  for (const row of value.items) {
+    if (!(row instanceof ScriptArrayValue)) return;
+    cells += row.items.length;
+  }
+  context.budget.addressCells(cells, node);
+}
+
+function chargeKnownCallCells(
+  reference: MemberReference,
+  args: readonly ScriptValue[],
+  context: EvaluationContext,
+): void {
+  if (
+    typeof reference.target !== "object" ||
+    reference.target === null ||
+    !("type" in reference.target) ||
+    reference.target.type !== "worksheet" ||
+    reference.property !== "getRange" ||
+    typeof args[0] !== "string"
+  ) {
+    return;
+  }
+  const cells = a1CellCount(args[0]);
+  if (cells !== undefined) context.budget.addressCells(cells, reference.node);
+}
+
+function a1CellCount(address: string): number | undefined {
+  const parts = address.split(":");
+  if (parts.length < 1 || parts.length > 2 || !parts[0]) return undefined;
+  const first = a1Coordinates(parts[0]);
+  const last = a1Coordinates(parts[1] ?? parts[0]);
+  if (!first || !last) return undefined;
+  return (Math.abs(first.row - last.row) + 1) * (Math.abs(first.column - last.column) + 1);
+}
+
+function a1Coordinates(address: string): { row: number; column: number } | undefined {
+  const match = /^\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})$/.exec(address);
+  if (!match?.[1] || !match[2]) return undefined;
+  let column = 0;
+  for (const character of match[1].toUpperCase()) {
+    column = column * 26 + character.charCodeAt(0) - 64;
+  }
+  const row = Number(match[2]);
+  if (column < 1 || column > 16_384 || row < 1 || row > 1_048_576) return undefined;
+  return { row, column };
+}
+
+function utf8Bytes(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
+}
+
+function monotonicNow(): number {
+  return globalThis.performance?.now() ?? Date.now();
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }

@@ -134,7 +134,7 @@
 - [x] 12.6 Реализовать default preview для любого кода без execution/snapshot с hash, workbook scope, unknown effects, `restore_supported: false` и короткоживущим confirmation token.
 - [x] 12.7 Реализовать relay registry preview tokens с привязкой к client connection id, точному коду/session и однократно к operation id; требовать `force: true` для исполнения, обрабатывать известные повторы через journal до expiry check.
 - [x] 12.8 Проверить удаление листа без force, force без token, подмену кода/книги, истекший/reused token, однократное подтвержденное исполнение и сохранение sandbox checks после подтверждения.
-- [ ] 12.9 Реализовать source/AST/depth/steps/iterations/calls/cells/local-data/result budgets и 10-секундный deadline; проверки до allocations/host calls и после await, bounded yielding и запрет отключения budgets аргументами.
+- [x] 12.9 Реализовать source/AST/depth/steps/iterations/calls/cells/local-data/result budgets и 10-секундный deadline; проверки до allocations/host calls и после await, bounded yielding и запрет отключения budgets аргументами.
 - [ ] 12.10 Проверить unsupported loops/functions/regex, глубокий AST, computed constructor через alias/returned object, превышение памяти/шага/host call, oversized result и запрет late continuation после deadline.
 - [ ] 12.11 Проверить остановку до sync без скрытой отправки pending commands, deadline во время sync с честным unknown outcome и удержанием workbook queue; подтвердить Mac integration и документировать границы интерпретатора до публикации.
 
