@@ -197,6 +197,42 @@ test("host handles and cyclic local values are refused after the final sync", as
   }
 });
 
+test("browser, network, storage, Node and Office globals remain unavailable end to end", async () => {
+  const globals = [
+    "globalThis",
+    "window",
+    "document",
+    "navigator",
+    "location",
+    "fetch",
+    "XMLHttpRequest",
+    "WebSocket",
+    "localStorage",
+    "sessionStorage",
+    "indexedDB",
+    "process",
+    "require",
+    "Office",
+    "OfficeRuntime",
+  ];
+  for (const name of globals) {
+    const fake = fakeExecution();
+    await assert.rejects(
+      () => executeRestrictedOfficeJs(`return ${name};`, { run: fake.run }),
+      (error) =>
+        assertExecutionError(error, {
+          code: "OFFICEJS_POLICY_VIOLATION",
+          phase: "execute",
+          mutationOutcome: "unknown",
+          message: new RegExp(`Global '${name}' is not available`),
+        }),
+      name,
+    );
+    assert.equal(fake.runCalls(), 1);
+    assert.deepEqual(fake.events, []);
+  }
+});
+
 test("Office.js and runner failures are normalized without invoking error getters", async () => {
   const officeError = new Error("native Office failure");
   officeError.code = "InvalidArgument";

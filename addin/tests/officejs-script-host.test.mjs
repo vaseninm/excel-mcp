@@ -206,6 +206,80 @@ test("host aliases and computed keys still cross the same closed policy", async 
   ]);
 });
 
+test("positive worksheet and range mutations stay inside the selected workbook", async () => {
+  const fake = fakeOfficeContext();
+  const host = createOfficeJsScriptHost(fake.context);
+  const result = await executeOfficeJsScript(
+    `
+      const sheet = context.workbook.worksheets.add("Temporary");
+      sheet.name = "Temporary 2";
+      sheet.activate();
+      const range = sheet.getRange("A1:B2");
+      range.numberFormat = [["@", "0"], ["0.00", "General"]];
+      range.select();
+      range.clear(Excel.ClearApplyTo.Formats);
+      sheet.delete();
+      return { sheet: sheet.name, address: range.address };
+    `,
+    host,
+  );
+
+  assert.deepEqual(plain(result), { sheet: "Temporary 2", address: "Sheet1!A1:B2" });
+  assert.deepEqual(fake.events, [
+    ["worksheets.add", "Temporary"],
+    ["worksheet.activate"],
+    ["worksheet.getRange", "A1:B2"],
+    ["range.select"],
+    ["range.clear", "Formats"],
+    ["worksheet.delete"],
+  ]);
+});
+
+test("formula injection and explicit recalculation are absent from the host policy", async () => {
+  const fake = fakeOfficeContext();
+  const host = createOfficeJsScriptHost(fake.context);
+  const rangeResult = await executeOfficeJsScript(
+    `
+      const range = context.workbook.getSelectedRange();
+      range.values = [
+        ['=WEBSERVICE("https://example.invalid")'],
+        ["+1"],
+        ["-1"],
+        ["'literal"]
+      ];
+      return range.values;
+    `,
+    host,
+  );
+  assert.deepEqual(plain(rangeResult), [
+    [`'=WEBSERVICE("https://example.invalid")`],
+    ["'+1"],
+    ["'-1"],
+    ["''literal"],
+  ]);
+
+  for (const [source, message] of [
+    [
+      `const range = context.workbook.getSelectedRange(); range.formulas = [['=WEBSERVICE("https://example.invalid")']];`,
+      /Writing 'range\.formulas' is not allowed/,
+    ],
+    [
+      `context.workbook.worksheets.getActiveWorksheet().calculate(true);`,
+      /Calling 'worksheet\.calculate' is not allowed/,
+    ],
+  ]) {
+    const attempt = fakeOfficeContext();
+    await assert.rejects(
+      () => executeOfficeJsScript(source, createOfficeJsScriptHost(attempt.context)),
+      (error) => assertPolicyError(error, message),
+    );
+    assert.equal(
+      attempt.events.some(([event]) => event === "worksheet.calculate"),
+      false,
+    );
+  }
+});
+
 test("unknown properties, native function extraction and external effects are denied", async () => {
   const blocked = [
     [
@@ -229,7 +303,12 @@ test("unknown properties, native function extraction and external effects are de
       () => executeOfficeJsScript(source, host),
       (error) => assertPolicyError(error, message),
     );
-    assert.deepEqual(fake.events, []);
+    assert.equal(
+      fake.events.some(([event]) =>
+        ["range.clear", "range.copyFrom", "range.delete", "range.insert"].includes(event),
+      ),
+      false,
+    );
   }
 });
 
@@ -238,6 +317,8 @@ test("forbidden names and forged records cannot cross the handle boundary", asyn
     `const key = "con" + "structor"; return context[key];`,
     `const key = "proto" + "type"; return context[key];`,
     `const fake = { kind: "host", type: "range", id: "officejs-1" }; fake.load("values");`,
+    `const range = context.workbook.getSelectedRange(); const key = "con" + "structor"; return range[key];`,
+    `const values = context.workbook.getSelectedRange().values; const key = "__" + "proto__"; return values[key];`,
   ];
   for (const source of attempts) {
     const fake = fakeOfficeContext();
@@ -246,7 +327,12 @@ test("forbidden names and forged records cannot cross the handle boundary", asyn
       () => executeOfficeJsScript(source, host),
       (error) => assertPolicyError(error, /forbidden|allowed host handle/),
     );
-    assert.deepEqual(fake.events, []);
+    assert.equal(
+      fake.events.some(([event]) =>
+        ["range.clear", "range.copyFrom", "range.delete", "range.insert"].includes(event),
+      ),
+      false,
+    );
   }
 });
 

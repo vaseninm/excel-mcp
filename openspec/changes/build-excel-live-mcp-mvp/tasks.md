@@ -130,7 +130,7 @@
 - [x] 12.2 Зафиксировать Acorn parser и реализовать TypeScript tree-walking interpreter подмножества из design без eval/Function/native execution, с явными AST whitelist и typed local values.
 - [x] 12.3 Реализовать opaque host handles и runtime get/set/call allowlist с контролем computed keys, arguments/returns, запретом prototypes/native functions/callbacks и workbook-external effects.
 - [x] 12.4 Интегрировать подтвержденный interpreter с trusted Excel.run executor, явным sync plan, bounded plain-JSON serialization и normalized errors; публиковать handler только после выполнения 12.5–12.11.
-- [ ] 12.5 Добавить positive Office.js сценарии и negative security tests для network, globals, prototype escapes и несериализуемых результатов.
+- [x] 12.5 Добавить positive Office.js сценарии и negative security tests для network, globals, prototype escapes и несериализуемых результатов.
 - [ ] 12.6 Реализовать default preview для любого кода без execution/snapshot с hash, workbook scope, unknown effects, `restore_supported: false` и короткоживущим confirmation token.
 - [ ] 12.7 Реализовать relay registry preview tokens с привязкой к client connection id, точному коду/session и однократно к operation id; требовать `force: true` для исполнения, обрабатывать известные повторы через journal до expiry check.
 - [ ] 12.8 Проверить удаление листа без force, force без token, подмену кода/книги, истекший/reused token, однократное подтвержденное исполнение и сохранение sandbox checks после подтверждения.

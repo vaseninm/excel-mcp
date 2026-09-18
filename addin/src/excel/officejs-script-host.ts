@@ -338,14 +338,6 @@ const hostPolicies: Readonly<Record<HostHandleType, HostTypePolicy>> = Object.fr
           return SCRIPT_UNDEFINED;
         };
       }),
-      calculate: valueMethod((target, args) => {
-        expectArgumentRange(args, 0, 1, "worksheet.calculate");
-        const markAllDirty = args.length === 0 ? undefined : expectBoolean(args[0], "markAllDirty");
-        return () => {
-          (target as Excel.Worksheet).calculate(markAllDirty ?? false);
-          return SCRIPT_UNDEFINED;
-        };
-      }),
     }),
   }),
   range: Object.freeze({
@@ -359,15 +351,12 @@ const hostPolicies: Readonly<Record<HostHandleType, HostTypePolicy>> = Object.fr
       values: readWrite(
         (target) => hostDataToScriptValue((target as Excel.Range).values),
         (target, value) => {
-          (target as Excel.Range).values = scalarMatrix(value, "range.values");
+          (target as Excel.Range).values = scalarMatrix(value, "range.values").map((row) =>
+            row.map(escapeFormulaLikeLiteral),
+          );
         },
       ),
-      formulas: readWrite(
-        (target) => hostDataToScriptValue((target as Excel.Range).formulas),
-        (target, value) => {
-          (target as Excel.Range).formulas = scalarMatrix(value, "range.formulas");
-        },
-      ),
+      formulas: readable((target) => hostDataToScriptValue((target as Excel.Range).formulas)),
       numberFormat: readWrite(
         (target) => hostDataToScriptValue((target as Excel.Range).numberFormat),
         (target, value) => {
@@ -605,6 +594,10 @@ function stringMatrix(value: ScriptValue, label: string): string[][] {
       return cell;
     }),
   );
+}
+
+function escapeFormulaLikeLiteral(value: string | number | boolean): string | number | boolean {
+  return typeof value === "string" && /^['+=-]/.test(value) ? `'${value}` : value;
 }
 
 function hostDataToScriptValue(value: unknown, ancestors = new Set<object>()): ScriptValue {
