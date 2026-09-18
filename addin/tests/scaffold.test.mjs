@@ -66,6 +66,7 @@ test("taskpane offers pairing and publishes only the recovery-gated mutation sli
 
   const packageJson = JSON.parse(await read("package.json"));
   assert.deepEqual(packageJson.dependencies, {
+    acorn: "8.18.0",
     ajv: "8.17.1",
     "ajv-formats": "3.0.1",
   });
