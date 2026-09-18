@@ -58,6 +58,7 @@ export const SUPPORTED_OFFICEJS_SCRIPT_NODES = Object.freeze([
 export type OfficeJsScriptErrorCode =
   | "OFFICEJS_UNSUPPORTED_SYNTAX"
   | "OFFICEJS_POLICY_VIOLATION"
+  | "SCRIPT_BUDGET_EXCEEDED"
   | "OFFICEJS_ERROR";
 
 export class OfficeJsScriptError extends Error {
@@ -185,6 +186,14 @@ export async function executeOfficeJsScript(
   options: OfficeJsScriptOptions = {},
 ): Promise<ScriptValue> {
   const program = parseOfficeJsScript(source);
+  return executeParsedOfficeJsScript(program, options);
+}
+
+/** Executes a program that has already passed the complete syntax whitelist. */
+export async function executeParsedOfficeJsScript(
+  program: Program,
+  options: OfficeJsScriptOptions = {},
+): Promise<ScriptValue> {
   const environment = new Environment();
   for (const [name, value] of Object.entries(options.bindings ?? {})) {
     environment.declare(name, value, false, program);
