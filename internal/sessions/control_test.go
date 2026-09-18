@@ -3,14 +3,17 @@ package sessions
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"excel-mcp/internal/confirmation"
 	"excel-mcp/internal/operations"
 	"excel-mcp/internal/protocol"
 	"excel-mcp/internal/relay"
@@ -327,6 +330,106 @@ func TestControlHTTPTerminalMutationReplayRebindsCorrelationWithoutDelivery(t *t
 	}
 }
 
+func TestConfirmedOfficeJsRepeatUsesJournalBeforeTokenExpiryAndSessionCheck(t *testing.T) {
+	registry := newControlMutationRegistry(t)
+	confirmationClock := &fakeClock{now: time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)}
+	tokens, err := confirmation.NewRegistry(confirmation.Config{TTL: time.Minute, Now: confirmationClock.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := `context.workbook.worksheets.getActiveWorksheet().delete();`
+	digest := sha256.Sum256([]byte(code))
+	token, err := tokens.Issue(confirmation.Claims{
+		ClientConnectionID: "client-officejs",
+		SessionID:          "session-a",
+		CodeHash:           fmt.Sprintf("%x", digest[:]),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := ControlBackend{Registry: registry, ConfirmationTokens: tokens, CommandTimeout: time.Second}
+	first := confirmedOfficeJsSubmission("first", "operation-officejs", "client-officejs", code, token)
+	type outcome struct {
+		payload []byte
+		err     error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		payload, err := backend.SubmitCommand(context.Background(), first)
+		done <- outcome{payload: payload, err: err}
+	}()
+	delivery, err := registry.Next(context.Background(), "session-a", "connection-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstResult := confirmedOfficeJsSuccessResult(first)
+	completion := relay.Completion{
+		Execution:     relay.ExecutionSucceeded,
+		Outcome:       relay.MutationApplied,
+		PayloadDigest: PayloadDigest(firstResult),
+	}
+	if _, err := registry.CompleteWithRecovery(
+		delivery.Snapshot.Correlation,
+		completion,
+		firstResult,
+		operations.UnavailableRecovery(operations.RecoveryReasonNotSupported),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if result := <-done; result.err != nil || !bytes.Equal(result.payload, firstResult) {
+		t.Fatalf("first confirmed execution = (%s, %v)", result.payload, result.err)
+	}
+
+	confirmationClock.Advance(2 * time.Minute)
+	if err := registry.Disconnect("session-a", "connection-a"); err != nil {
+		t.Fatal(err)
+	}
+	repeat := confirmedOfficeJsSubmission("repeat", "operation-officejs", "client-officejs", code, token)
+	payload, err := backend.SubmitCommand(context.Background(), repeat)
+	if err != nil {
+		t.Fatalf("known repeat after expiry/disconnect: %v", err)
+	}
+	assertConfirmedOfficeJsSuccess(t, payload, repeat)
+	if snapshot := registry.Sessions()[0]; snapshot.Queued != 0 || snapshot.Active != 0 {
+		t.Fatalf("known repeat created a delivery: queued=%d active=%d", snapshot.Queued, snapshot.Active)
+	}
+}
+
+func TestConfirmedOfficeJsRejectsTokenReuseBeforeDelivery(t *testing.T) {
+	registry := newControlMutationRegistry(t)
+	tokens, err := confirmation.NewRegistry(confirmation.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := `return 1;`
+	digest := sha256.Sum256([]byte(code))
+	token, err := tokens.Issue(confirmation.Claims{
+		ClientConnectionID: "client-officejs",
+		SessionID:          "session-a",
+		CodeHash:           fmt.Sprintf("%x", digest[:]),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tokens.Bind(token, confirmation.Claims{
+		ClientConnectionID: "client-officejs",
+		SessionID:          "session-a",
+		CodeHash:           fmt.Sprintf("%x", digest[:]),
+	}, "operation-original"); err != nil {
+		t.Fatal(err)
+	}
+	backend := ControlBackend{Registry: registry, ConfirmationTokens: tokens, CommandTimeout: time.Second}
+	submission := confirmedOfficeJsSubmission("reuse", "operation-other", "client-officejs", code, token)
+	payload, err := backend.SubmitCommand(context.Background(), submission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertConfirmationFailure(t, payload, submission)
+	if snapshot := registry.Sessions()[0]; snapshot.Queued != 0 || snapshot.Active != 0 {
+		t.Fatalf("rejected confirmation created a delivery: queued=%d active=%d", snapshot.Queued, snapshot.Active)
+	}
+}
+
 func newControlMutationRegistry(t *testing.T) *Registry {
 	t.Helper()
 	store, err := operations.Open(operations.Config{Directory: filepath.Join(t.TempDir(), "operations")})
@@ -358,6 +461,84 @@ func controlMutationSubmissionForOperation(operationSuffix, transportSuffix stri
 	return relay.CommandSubmission{
 		Correlation: correlation, Tool: "set_range", Arguments: arguments,
 		Payload: json.RawMessage(`{"version":"1.0.0","id":"` + string(correlation.RequestID) + `","session":"session-a","tool":"set_range","arguments":` + string(arguments) + `,"nonce":"` + string(correlation.Nonce) + `","delivery_id":"` + string(correlation.DeliveryID) + `","operation_id":"` + operationID + `"}`),
+	}
+}
+
+func confirmedOfficeJsSubmission(transportSuffix, operationID, clientID, code, token string) relay.CommandSubmission {
+	correlation := relay.Correlation{
+		RequestID: relay.RequestID("request-" + transportSuffix), SessionID: "session-a", Nonce: relay.Nonce("nonce-" + transportSuffix),
+		DeliveryID: relay.DeliveryID("delivery-" + transportSuffix), OperationID: relay.OperationID(operationID),
+	}
+	arguments, _ := json.Marshal(map[string]any{
+		"code": code, "force": true, "operation_id": operationID, "confirmation_token": token,
+	})
+	payload, _ := json.Marshal(map[string]any{
+		"version": protocol.CurrentVersion, "id": correlation.RequestID, "session": correlation.SessionID,
+		"tool": "execute_officejs", "arguments": json.RawMessage(arguments), "nonce": correlation.Nonce,
+		"delivery_id": correlation.DeliveryID, "operation_id": correlation.OperationID,
+	})
+	return relay.CommandSubmission{
+		Correlation: correlation, ClientConnectionID: clientID, Tool: "execute_officejs",
+		Arguments: arguments, Payload: payload,
+	}
+}
+
+func confirmedOfficeJsSuccessResult(submission relay.CommandSubmission) []byte {
+	payload, _ := json.Marshal(map[string]any{
+		"version": protocol.CurrentVersion, "id": submission.Correlation.RequestID,
+		"session": submission.Correlation.SessionID, "nonce": submission.Correlation.Nonce,
+		"delivery_id": submission.Correlation.DeliveryID, "operation_id": submission.Correlation.OperationID,
+		"ok": true, "result": map[string]any{
+			"success": true, "scope": "workbook", "summary": "Executed script", "restore_supported": false,
+			"script_result": 1, "result_bytes": 1,
+		},
+		"execution_state": relay.ExecutionSucceeded, "mutation_outcome": relay.MutationApplied,
+		"recovery": operations.UnavailableRecovery(operations.RecoveryReasonNotSupported), "retry_safe": false,
+	})
+	return payload
+}
+
+func assertConfirmedOfficeJsSuccess(t *testing.T, payload []byte, submission relay.CommandSubmission) {
+	t.Helper()
+	if err := protocol.ValidateResult(payload); err != nil {
+		t.Fatalf("confirmed result schema = %v\n%s", err, payload)
+	}
+	var result struct {
+		ID          relay.RequestID   `json:"id"`
+		DeliveryID  relay.DeliveryID  `json:"delivery_id"`
+		OperationID relay.OperationID `json:"operation_id"`
+		OK          bool              `json:"ok"`
+	}
+	if err := json.Unmarshal(payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.OK || result.ID != submission.Correlation.RequestID || result.DeliveryID != submission.Correlation.DeliveryID || result.OperationID != submission.Correlation.OperationID {
+		t.Fatalf("confirmed cached correlation = %+v", result)
+	}
+}
+
+func assertConfirmationFailure(t *testing.T, payload []byte, submission relay.CommandSubmission) {
+	t.Helper()
+	if err := protocol.ValidateResult(payload); err != nil {
+		t.Fatalf("confirmation failure schema = %v\n%s", err, payload)
+	}
+	var result struct {
+		ID              relay.RequestID       `json:"id"`
+		OperationID     relay.OperationID     `json:"operation_id"`
+		Execution       relay.ExecutionState  `json:"execution_state"`
+		MutationOutcome relay.MutationOutcome `json:"mutation_outcome"`
+		RetrySafe       bool                  `json:"retry_safe"`
+		Recovery        operations.Recovery   `json:"recovery"`
+		Error           struct{ Code string } `json:"error"`
+	}
+	if err := json.Unmarshal(payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.ID != submission.Correlation.RequestID || result.OperationID != submission.Correlation.OperationID || result.Error.Code != "DESTRUCTIVE_CONFIRMATION_REQUIRED" || result.Execution != relay.ExecutionNotStarted || result.MutationOutcome != relay.MutationNotApplied || !result.RetrySafe {
+		t.Fatalf("confirmation failure = %+v", result)
+	}
+	if result.Recovery != operations.UnavailableRecovery(operations.RecoveryReasonNotSupported) {
+		t.Fatalf("confirmation recovery = %+v", result.Recovery)
 	}
 }
 

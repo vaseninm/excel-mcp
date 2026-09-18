@@ -23,6 +23,10 @@ func (issuer *recordingConfirmationIssuer) Issue(claims confirmation.Claims) (st
 	return issuer.token, issuer.err
 }
 
+func (issuer *recordingConfirmationIssuer) Bind(string, confirmation.Claims, string) error {
+	return issuer.err
+}
+
 func TestOfficeJsPreviewAddsExactCodeHashAndOpaqueToken(t *testing.T) {
 	issuer := &recordingConfirmationIssuer{token: "confirm-v1.opaque"}
 	backend := ControlBackend{ConfirmationTokens: issuer}

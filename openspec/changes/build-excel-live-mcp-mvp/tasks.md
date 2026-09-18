@@ -132,7 +132,7 @@
 - [x] 12.4 Интегрировать подтвержденный interpreter с trusted Excel.run executor, явным sync plan, bounded plain-JSON serialization и normalized errors; публиковать handler только после выполнения 12.5–12.11.
 - [x] 12.5 Добавить positive Office.js сценарии и negative security tests для network, globals, prototype escapes и несериализуемых результатов.
 - [x] 12.6 Реализовать default preview для любого кода без execution/snapshot с hash, workbook scope, unknown effects, `restore_supported: false` и короткоживущим confirmation token.
-- [ ] 12.7 Реализовать relay registry preview tokens с привязкой к client connection id, точному коду/session и однократно к operation id; требовать `force: true` для исполнения, обрабатывать известные повторы через journal до expiry check.
+- [x] 12.7 Реализовать relay registry preview tokens с привязкой к client connection id, точному коду/session и однократно к operation id; требовать `force: true` для исполнения, обрабатывать известные повторы через journal до expiry check.
 - [ ] 12.8 Проверить удаление листа без force, force без token, подмену кода/книги, истекший/reused token, однократное подтвержденное исполнение и сохранение sandbox checks после подтверждения.
 - [ ] 12.9 Реализовать source/AST/depth/steps/iterations/calls/cells/local-data/result budgets и 10-секундный deadline; проверки до allocations/host calls и после await, bounded yielding и запрет отключения budgets аргументами.
 - [ ] 12.10 Проверить unsupported loops/functions/regex, глубокий AST, computed constructor через alias/returned object, превышение памяти/шага/host call, oversized result и запрет late continuation после deadline.

@@ -80,3 +80,44 @@ func TestRegistryValidatesInputsAndCleansExpiredItems(t *testing.T) {
 		t.Fatal("Issue succeeded without random bytes")
 	}
 }
+
+func TestRegistryBindsOneOperationAtomically(t *testing.T) {
+	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
+	random := append(bytes.Repeat([]byte{3}, tokenBytes), bytes.Repeat([]byte{4}, tokenBytes)...)
+	registry, err := NewRegistry(Config{Random: bytes.NewReader(random), TTL: time.Minute, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := Claims{"client-a", "session-a", strings.Repeat("c", 64)}
+	token, err := registry.Issue(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Bind(token, claims, "operation-a"); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	if err := registry.Bind(token, claims, "operation-a"); err != nil {
+		t.Fatalf("idempotent Bind: %v", err)
+	}
+	if err := registry.Bind(token, claims, "operation-b"); !errors.Is(err, ErrOperationMismatch) {
+		t.Fatalf("different operation error = %v", err)
+	}
+	if err := registry.Bind(token, Claims{"client-b", "session-a", strings.Repeat("c", 64)}, "operation-a"); !errors.Is(err, ErrBindingMismatch) {
+		t.Fatalf("different client error = %v", err)
+	}
+
+	// Once bound before expiry, the same operation may finish its journal race
+	// after the wall clock crosses expiry. New operations remain forbidden.
+	now = now.Add(time.Minute)
+	if err := registry.Bind(token, claims, "operation-a"); err != nil {
+		t.Fatalf("bound operation after expiry: %v", err)
+	}
+	second, err := registry.Issue(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if err := registry.Bind(second, claims, "operation-c"); !errors.Is(err, ErrExpired) {
+		t.Fatalf("unbound expired token error = %v", err)
+	}
+}

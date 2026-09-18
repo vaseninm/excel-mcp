@@ -21,9 +21,11 @@ const (
 )
 
 var (
-	ErrInvalidClaims = errors.New("invalid confirmation claims")
-	ErrInvalidToken  = errors.New("invalid confirmation token")
-	ErrExpired       = errors.New("confirmation token expired")
+	ErrInvalidClaims     = errors.New("invalid confirmation claims")
+	ErrInvalidToken      = errors.New("invalid confirmation token")
+	ErrExpired           = errors.New("confirmation token expired")
+	ErrBindingMismatch   = errors.New("confirmation token binding mismatch")
+	ErrOperationMismatch = errors.New("confirmation token already bound to another operation")
 )
 
 type Config struct {
@@ -33,7 +35,7 @@ type Config struct {
 }
 
 // Claims bind a preview token to one MCP connection, exact source digest and
-// workbook session. Operation binding is added atomically by task 12.7.
+// workbook session. Bind adds the operation identity atomically.
 type Claims struct {
 	ClientConnectionID string
 	SessionID          string
@@ -41,8 +43,44 @@ type Claims struct {
 }
 
 type entry struct {
-	claims    Claims
-	expiresAt time.Time
+	claims      Claims
+	expiresAt   time.Time
+	operationID string
+}
+
+// Bind atomically authorizes exactly one operation identity. An identical
+// operation may repeat this transition while its journal reservation races the
+// first caller; a different operation can never reuse the token.
+func (registry *Registry) Bind(token string, claims Claims, operationID string) error {
+	if registry == nil || !validToken(token) {
+		return ErrInvalidToken
+	}
+	if !validClaims(claims) || !validIdentifier(operationID) {
+		return ErrInvalidClaims
+	}
+	now := registry.now()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	item, ok := registry.items[token]
+	if !ok {
+		return ErrExpired
+	}
+	if item.claims != claims {
+		return ErrBindingMismatch
+	}
+	if item.operationID != "" {
+		if item.operationID == operationID {
+			return nil
+		}
+		return ErrOperationMismatch
+	}
+	if !now.Before(item.expiresAt) {
+		delete(registry.items, token)
+		return ErrExpired
+	}
+	item.operationID = operationID
+	registry.items[token] = item
+	return nil
 }
 
 type Registry struct {
@@ -102,8 +140,7 @@ func (registry *Registry) Issue(claims Claims) (string, error) {
 }
 
 // Resolve reads unexpired claims without consuming or binding the token. It is
-// intentionally insufficient to authorize execution; task 12.7 adds the
-// atomic operation-binding transition.
+// intentionally insufficient to authorize execution; callers must use Bind.
 func (registry *Registry) Resolve(token string) (Claims, error) {
 	if registry == nil || !validToken(token) {
 		return Claims{}, ErrInvalidToken

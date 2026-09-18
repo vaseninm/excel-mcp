@@ -4,8 +4,11 @@ import test from "node:test";
 import { loadBridgeModule } from "./helpers/load-module.mjs";
 
 const { validateResult } = await loadBridgeModule("src/bridge/protocol.ts");
-const { createOfficeJsScriptPreviewHandler, RELAY_PENDING_CONFIRMATION_TOKEN } =
-  await loadBridgeModule("src/excel/officejs-script-handler.ts");
+const {
+  createOfficeJsScriptHandler,
+  createOfficeJsScriptPreviewHandler,
+  RELAY_PENDING_CONFIRMATION_TOKEN,
+} = await loadBridgeModule("src/excel/officejs-script-handler.ts");
 
 function context(argumentsValue) {
   return {
@@ -82,6 +85,79 @@ test("preview validates the AST and never accepts force execution", async () => 
       ),
     (error) => error.code === "DESTRUCTIVE_CONFIRMATION_REQUIRED",
   );
+});
+
+test("confirmed handler executes only the exact operation-shaped request", async () => {
+  const calls = [];
+  const handler = createOfficeJsScriptHandler(async (code) => {
+    calls.push(code);
+    return { result: { value: 7 }, result_bytes: 11 };
+  });
+  const confirmedContext = {
+    ...context({
+      code: `return 7;`,
+      force: true,
+      operation_id: "operation-confirmed",
+      confirmation_token: "confirm-v1.placeholder",
+    }),
+    operationId: "operation-confirmed",
+  };
+  const outcome = await handler(confirmedContext);
+  assert.deepEqual(calls, [`return 7;`]);
+  assert.deepEqual(outcome, {
+    result: {
+      success: true,
+      scope: "workbook",
+      summary: "Executed the confirmed restricted Office.js script",
+      restore_supported: false,
+      script_result: { value: 7 },
+      result_bytes: 11,
+    },
+    mutation: {
+      outcome: "applied",
+      recovery: { state: "unavailable", reason: "recovery_not_supported" },
+    },
+  });
+  assert.equal(
+    validateResult({
+      version: "1.0.0",
+      id: confirmedContext.requestId,
+      session: confirmedContext.session,
+      nonce: confirmedContext.nonce,
+      delivery_id: confirmedContext.deliveryId,
+      operation_id: confirmedContext.operationId,
+      ok: true,
+      result: outcome.result,
+      execution_state: "succeeded",
+      mutation_outcome: outcome.mutation.outcome,
+      recovery: outcome.mutation.recovery,
+      retry_safe: false,
+    }).valid,
+    true,
+  );
+});
+
+test("confirmed handler rejects missing or mismatched relay confirmation fields", async () => {
+  let calls = 0;
+  const handler = createOfficeJsScriptHandler(async () => {
+    calls += 1;
+    return { result: null, result_bytes: 4 };
+  });
+  for (const args of [
+    { code: `return 1;`, force: true, operation_id: "operation-a" },
+    {
+      code: `return 1;`,
+      force: true,
+      operation_id: "operation-other",
+      confirmation_token: "confirm-v1.placeholder",
+    },
+  ]) {
+    await assert.rejects(
+      () => handler({ ...context(args), operationId: "operation-a" }),
+      (error) => error.code === "DESTRUCTIVE_CONFIRMATION_REQUIRED",
+    );
+  }
+  assert.equal(calls, 0);
 });
 
 test("preview handler stays detached from the production taskpane", async () => {

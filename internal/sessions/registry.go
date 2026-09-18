@@ -430,14 +430,7 @@ func (r *Registry) Enqueue(request Request) (*Handle, error) {
 		if r.operationStore == nil {
 			return nil, ErrJournalUnavailable
 		}
-		operationIdentity = operations.Identity{
-			OperationID: request.Correlation.OperationID,
-			SessionID:   request.Correlation.SessionID,
-			Tool:        request.Tool,
-			Arguments:   request.Arguments,
-			Correlation: request.Correlation,
-			Recovery:    request.Recovery,
-		}
+		operationIdentity = operationIdentityFor(request)
 		status, found, err := r.operationStore.Lookup(operationIdentity)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrJournalUnavailable, err)
@@ -484,6 +477,42 @@ func (r *Registry) Enqueue(request Request) (*Handle, error) {
 	s.active++
 	r.broadcastLocked(s)
 	return &Handle{registry: r, entry: requestEntry, result: requestEntry.result}, nil
+}
+
+// LookupOperation checks a mutation's durable identity without reserving or
+// queueing it. Confirmation-gated callers use this before ephemeral token
+// expiry checks so an already registered identical operation is never run or
+// rejected as a fresh execution.
+func (r *Registry) LookupOperation(request Request) (operations.Status, bool, error) {
+	if request.Kind != relay.KindMutation {
+		return operations.Status{}, false, relay.ErrInvalidCorrelation
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return operations.Status{}, false, ErrClosed
+	}
+	store := r.operationStore
+	r.mu.Unlock()
+	if store == nil {
+		return operations.Status{}, false, ErrJournalUnavailable
+	}
+	status, found, err := store.Lookup(operationIdentityFor(request))
+	if err != nil {
+		return operations.Status{}, false, fmt.Errorf("%w: %w", ErrJournalUnavailable, err)
+	}
+	return status, found, nil
+}
+
+func operationIdentityFor(request Request) operations.Identity {
+	return operations.Identity{
+		OperationID: request.Correlation.OperationID,
+		SessionID:   request.Correlation.SessionID,
+		Tool:        request.Tool,
+		Arguments:   request.Arguments,
+		Correlation: request.Correlation,
+		Recovery:    request.Recovery,
+	}
 }
 
 // Next waits for the next command for exactly sessionID and connectionID.
