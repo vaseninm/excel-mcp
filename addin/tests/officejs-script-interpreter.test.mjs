@@ -98,6 +98,18 @@ test("runtime budgets yield, stop iterations, host calls, cells, local data and 
   };
   await assert.rejects(
     () =>
+      executeOfficeJsScript("sheet.first(); sheet.second();", {
+        bindings: { sheet },
+        host,
+        budget: new OfficeJsScriptBudget({ limits: { hostCalls: 1 } }),
+      }),
+    (error) => assertScriptError(error, "SCRIPT_BUDGET_EXCEEDED", /host call/i),
+  );
+  assert.equal(prepared, 1);
+
+  prepared = 0;
+  await assert.rejects(
+    () =>
       executeOfficeJsScript('sheet.getRange("A1:Z500");', {
         bindings: { sheet },
         host,
@@ -228,6 +240,28 @@ test("forbidden properties are rejected after computed-key evaluation", async ()
       (error) => assertScriptError(error, "OFFICEJS_POLICY_VIOLATION", /forbidden/),
     );
   }
+
+  const contextHandle = Object.freeze({ kind: "host", type: "context", id: "context-returned" });
+  const returnedHandle = Object.freeze({ kind: "host", type: "range", id: "range-returned" });
+  let forbiddenGetCalls = 0;
+  const host = {
+    isHandle: (value) => value === contextHandle || value === returnedHandle,
+    get: () => {
+      forbiddenGetCalls += 1;
+      return SCRIPT_UNDEFINED;
+    },
+    set: () => {},
+    prepareCall: () => ({ kind: "value", invoke: () => returnedHandle }),
+  };
+  await assert.rejects(
+    () =>
+      executeOfficeJsScript(
+        'const value = context.getRange(); const key = "con" + "structor"; return value[key];',
+        { bindings: { context: contextHandle }, host },
+      ),
+    (error) => assertScriptError(error, "OFFICEJS_POLICY_VIOLATION", /constructor.*forbidden/),
+  );
+  assert.equal(forbiddenGetCalls, 0);
 });
 
 test("typed host runtime receives only opaque handles, properties and script values", async () => {
