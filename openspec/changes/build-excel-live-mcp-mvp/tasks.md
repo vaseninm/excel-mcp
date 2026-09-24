@@ -140,7 +140,7 @@
 
 ## 13. Сквозная проверка и cross-platform поставка MVP
 
-- [ ] 13.1 Выполнить полный Go и TypeScript unit/contract test suites, `go test -race`, lint, typecheck, build и strict OpenSpec validation.
+- [x] 13.1 Выполнить полный Go и TypeScript unit/contract test suites, `go test -race`, lint, typecheck, build и strict OpenSpec validation.
 - [ ] 13.2 Выполнить Mac integration suite в чистой temporary workbook и зафиксировать Excel/Office.js versions и capability matrix.
 - [ ] 13.3 Пройти все 20 acceptance steps из ТЗ через реальный MCP client, две одновременно открытые книги и визуальную проверку Excel.
 - [x] 13.4 Настроить reproducible cross-build минимум для `darwin/arm64`, `darwin/amd64` и `windows/amd64` с embedded Add-in assets.

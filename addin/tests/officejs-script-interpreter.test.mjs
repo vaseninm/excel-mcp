@@ -394,7 +394,7 @@ test("host handles cannot leave the typed interpreter as plain JSON", () => {
   assert.throws(() => scriptValueToPlain(Number.NaN), /must be finite/);
 });
 
-test("pinned parser and explicit whitelist stay detached from production registration", async () => {
+test("pinned parser and explicit whitelist use only gated taskpane registration", async () => {
   assert.equal(SUPPORTED_OFFICEJS_SCRIPT_NODES.includes("WhileStatement"), false);
   assert.equal(SUPPORTED_OFFICEJS_SCRIPT_NODES.includes("FunctionExpression"), false);
 
@@ -413,5 +413,8 @@ test("pinned parser and explicit whitelist stay detached from production registr
   assert.equal(packageJSON.dependencies.acorn, "8.18.0");
   assert.doesNotMatch(interpreterSource, /\beval\s*\(/);
   assert.doesNotMatch(interpreterSource, /\b(?:new\s+)?Function\s*\(/);
-  assert.doesNotMatch(taskpaneSource, /officejs-script|execute_officejs/i);
+  assert.match(
+    taskpaneSource,
+    /VITE_EXCEL_LIVE_MCP_INTEGRATION_OFFICEJS === "1"[\s\S]*execute_officejs:[\s\S]*createOfficeJsScriptHandler/,
+  );
 });

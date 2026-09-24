@@ -501,3 +501,9 @@
 - Добавлена `npm run crossbuild`: она собирает production Add-in, проверяет его Go embedding и с фиксированными `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `-buildid=` и `-mod=readonly` создаёт три executable для `darwin/arm64`, `darwin/amd64` и `windows/amd64`.
 - Результаты лежат в `.build/release/<os>-<arch>/`, рядом записывается `manifest.json` с SHA-256 бинарников и зафиксированного Add-in lockfile. `file` подтвердил Mach-O arm64/x86_64 и Windows PE32+ x86-64. Повторный запуск с теми же исходниками и зависимостями дал побайтово одинаковый manifest SHA-256 `f028fa29595739c2060b5ced70a7a715bb1c09913a365b69377c454a415d112f`.
 - Это доказательство воспроизводимой cross-сборки на текущем Mac. Запуск Windows executable на настоящем Windows host остаётся отдельной проверкой 13.5.
+
+## 2026-09-24 — task 13.1
+
+- После opt-in registration два старых теста ошибочно запрещали любое упоминание `execute_officejs` в исходнике taskpane. Они теперь проверяют нужную границу: characterization adapter не импортируется, а interpreter handler доступен только через integration flag; отдельный build test доказывает его отсутствие в production bundle.
+- `npm run check` прошёл полностью: workspace tests, весь Go suite, 464/464 Add-in tests, Go vet/gofmt, Biome lint, TypeScript typecheck, production Vite build и Go embedding test. `go test -race ./...` прошёл для всех пакетов. `openspec validate build-excel-live-mcp-mvp --strict` вернул valid.
+- Первый запуск внутри ограниченной песочницы не смог открыть временные loopback listeners в HTTP/SSE тестах (`EPERM`); тот же suite был повторён с разрешённым локальным доступом и завершился успешно. Это не ошибка реализации.

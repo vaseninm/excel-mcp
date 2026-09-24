@@ -94,5 +94,5 @@ test("characterization baseline contains no native evaluator and is not publishe
 
   assert.doesNotMatch(moduleSource, /\beval\s*\(/);
   assert.doesNotMatch(moduleSource, /\b(?:new\s+)?Function\s*\(/);
-  assert.doesNotMatch(taskpaneSource, /officejs-characterization|execute_officejs/i);
+  assert.doesNotMatch(taskpaneSource, /officejs-characterization/i);
 });
