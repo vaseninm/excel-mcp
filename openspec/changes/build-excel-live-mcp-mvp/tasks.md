@@ -143,7 +143,7 @@
 - [ ] 13.1 Выполнить полный Go и TypeScript unit/contract test suites, `go test -race`, lint, typecheck, build и strict OpenSpec validation.
 - [ ] 13.2 Выполнить Mac integration suite в чистой temporary workbook и зафиксировать Excel/Office.js versions и capability matrix.
 - [ ] 13.3 Пройти все 20 acceptance steps из ТЗ через реальный MCP client, две одновременно открытые книги и визуальную проверку Excel.
-- [ ] 13.4 Настроить reproducible cross-build минимум для `darwin/arm64`, `darwin/amd64` и `windows/amd64` с embedded Add-in assets.
+- [x] 13.4 Настроить reproducible cross-build минимум для `darwin/arm64`, `darwin/amd64` и `windows/amd64` с embedded Add-in assets.
 - [ ] 13.5 Проверить `doctor` и запуск binary на macOS; подготовить Windows smoke-test procedure до появления Windows test host.
 - [ ] 13.6 Добавить README с установкой, certificate/sideload, pairing, `serve`/`mcp`, подключением Codex и troubleshooting.
 - [ ] 13.7 Добавить MODEL/DECISIONS/CHANGELOG conventions для проектов пользователей без автоматического логирования мелких правок.

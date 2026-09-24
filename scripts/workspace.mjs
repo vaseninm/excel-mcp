@@ -1,10 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const workspaceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const cleanTargets = Object.freeze([".build", "addin/dist"]);
+export const crossBuildTargets = Object.freeze([
+  Object.freeze({ goos: "darwin", goarch: "arm64", filename: "excel-live-mcp" }),
+  Object.freeze({ goos: "darwin", goarch: "amd64", filename: "excel-live-mcp" }),
+  Object.freeze({ goos: "windows", goarch: "amd64", filename: "excel-live-mcp.exe" }),
+]);
 
 // Only known build outputs may be removed, never dependencies or host state.
 export function cleanBuildOutputs(root = workspaceRoot) {
@@ -99,6 +105,47 @@ const actions = {
     mkdirSync(output, { recursive: true });
     const name = process.platform === "win32" ? "excel-live-mcp.exe" : "excel-live-mcp";
     go("build", "-tags", "production", "-trimpath", "-o", join(output, name), "./cmd/excel-live-mcp");
+  },
+  crossbuild() {
+    actions.typecheck();
+    addin("run", "build");
+    go("test", "-tags", "production", "./addin");
+    const output = join(workspaceRoot, ".build", "release");
+    mkdirSync(output, { recursive: true });
+    const artifacts = [];
+    for (const target of crossBuildTargets) {
+      const directory = join(output, `${target.goos}-${target.goarch}`);
+      mkdirSync(directory, { recursive: true });
+      const file = join(directory, target.filename);
+      run("go", [
+        "build", "-tags", "production", "-trimpath", "-buildvcs=false",
+        "-ldflags=-buildid=", "-o", file, "./cmd/excel-live-mcp",
+      ], {
+        env: {
+          ...goEnvironment(),
+          GOOS: target.goos,
+          GOARCH: target.goarch,
+          CGO_ENABLED: "0",
+          GOFLAGS: "-mod=readonly",
+        },
+      });
+      const sha256 = createHash("sha256").update(readFileSync(file)).digest("hex");
+      artifacts.push({
+        os: target.goos,
+        arch: target.goarch,
+        path: `${target.goos}-${target.goarch}/${target.filename}`,
+        sha256,
+      });
+    }
+    const manifest = {
+      schema_version: 1,
+      artifacts,
+      addin_lock_sha256: createHash("sha256")
+        .update(readFileSync(join(workspaceRoot, "addin", "package-lock.json")))
+        .digest("hex"),
+    };
+    writeFileSync(join(output, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+    process.stdout.write(`Cross-built ${artifacts.length} embedded-asset binaries in ${output}.\n`);
   },
   check() {
     actions.lint();

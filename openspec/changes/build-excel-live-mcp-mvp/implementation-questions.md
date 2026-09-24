@@ -495,3 +495,9 @@
 - Office.js-specific dispatcher test удерживает общую workbook queue до фактического settle первого confirmed handler promise; второй mutation не начинает executor раньше. Границы языка, host allowlist, budgets, confirmation, sync plan и outcome semantics опубликованы в `docs/officejs-interpreter.md`.
 - **Task 12.11 остаётся незакрытой:** opt-in Mac integration scenario в disposable workbook ещё не выполнен и версии Excel/Office.js не зафиксированы. До этого production taskpane по-прежнему не регистрирует `execute_officejs`; публикацию handler нельзя считать разрешённой.
 - Подготовлен opt-in Mac integration path: отдельный build flag включает `execute_officejs` только для испытательной сборки. Тест через настоящий MCP → relay → Add-in создаёт временный лист подтверждённым сценарием, сверяет запись, проверяет отсутствие удаления на preview и затем подтверждает точное удаление. Тест требует указать версии Excel/Office.js для evidence log. Обычный production bundle проверен на отсутствие handler; профильные Add-in tests, typecheck и compile-only Go integration gate проходят. Это подготовка к живому прогону, а не его результат.
+
+## 2026-09-24 — task 13.4
+
+- Добавлена `npm run crossbuild`: она собирает production Add-in, проверяет его Go embedding и с фиксированными `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, `-buildid=` и `-mod=readonly` создаёт три executable для `darwin/arm64`, `darwin/amd64` и `windows/amd64`.
+- Результаты лежат в `.build/release/<os>-<arch>/`, рядом записывается `manifest.json` с SHA-256 бинарников и зафиксированного Add-in lockfile. `file` подтвердил Mach-O arm64/x86_64 и Windows PE32+ x86-64. Повторный запуск с теми же исходниками и зависимостями дал побайтово одинаковый manifest SHA-256 `f028fa29595739c2060b5ced70a7a715bb1c09913a365b69377c454a415d112f`.
+- Это доказательство воспроизводимой cross-сборки на текущем Mac. Запуск Windows executable на настоящем Windows host остаётся отдельной проверкой 13.5.
