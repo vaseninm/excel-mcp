@@ -62,7 +62,8 @@ type Pairing struct {
 }
 
 // PairingCredential is the outbound half of the pairing boundary used by an
-// MCP subprocess. It can authorize a request but never returns its plaintext.
+// MCP subprocess. Plaintext is only available through the explicit Reveal
+// method for the user-invoked pairing show workflow.
 type PairingCredential struct {
 	mu     sync.RWMutex
 	secret []byte
@@ -153,6 +154,17 @@ func (credential *PairingCredential) Source() PairingSource {
 		return ""
 	}
 	return credential.source
+}
+
+// Reveal returns the pairing secret only for an explicit user-facing display.
+// Callers must not use it in logs or diagnostics. Close the credential after use.
+func (credential *PairingCredential) Reveal() string {
+	if credential == nil {
+		return ""
+	}
+	credential.mu.RLock()
+	defer credential.mu.RUnlock()
+	return string(credential.secret)
 }
 
 func (*PairingCredential) String() string   { return "pairing credential [REDACTED]" }

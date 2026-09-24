@@ -224,6 +224,84 @@ func (credential *fakePairingCredential) Close() { credential.closed = true }
 func (*fakePairingCredential) Source() auth.PairingSource {
 	return auth.PairingSourceConfigured
 }
+func (*fakePairingCredential) Reveal() string { return "pair-v1.test" }
+
+func TestPairingShowRevealsPersistedSecretOnlyOnExplicitCommand(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	pairing, err := auth.OpenPairing(auth.PairingConfig{
+		Directory: filepath.Join(state, "auth"),
+		Random:    bytes.NewReader(bytes.Repeat([]byte{0x31}, 32)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := defaultDependencies()
+	deps.getenv = func(string) string { return "" }
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"pairing", "show", "--state-dir", state}, &stdout, &stderr, deps); code != 0 {
+		t.Fatalf("pairing show exit=%d stderr=%q", code, stderr.String())
+	}
+	secret := strings.TrimSpace(stdout.String())
+	if !pairing.ValidateBearer(context.Background(), secret) || stderr.Len() != 0 || stdout.String() != secret+"\n" {
+		t.Fatal("pairing show did not print exactly the active credential")
+	}
+}
+
+func TestPairingShowFailsClosedWithoutStateAndDoesNotGenerateSecret(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	deps := defaultDependencies()
+	deps.getenv = func(string) string { return "" }
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"pairing", "show", "--state-dir", state}, &stdout, &stderr, deps); code != 1 {
+		t.Fatalf("missing state exit=%d stderr=%q", code, stderr.String())
+	}
+	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "pairing state missing") {
+		t.Fatalf("missing state stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	if _, err := os.Stat(state); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pairing show created state: %v", err)
+	}
+}
+
+func TestPairingShowUsesConfiguredSecretWithoutPersistingIt(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	secret := "pair-v1." + strings.Repeat("A", 43)
+	deps := defaultDependencies()
+	deps.getenv = func(name string) string {
+		if name == pairingSecretEnvironment {
+			return secret
+		}
+		return ""
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"pairing", "show", "--state-dir", state}, &stdout, &stderr, deps); code != 0 {
+		t.Fatalf("configured pairing show exit=%d stderr=%q", code, stderr.String())
+	}
+	if stdout.String() != secret+"\n" || stderr.Len() != 0 {
+		t.Fatal("configured pairing show did not print exactly the configured secret")
+	}
+	if _, err := os.Stat(state); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("configured pairing show created state: %v", err)
+	}
+}
+
+func TestPairingShowRejectsUnexpectedArgumentsBeforeLoadingCredential(t *testing.T) {
+	loads := 0
+	deps := dependencies{
+		userConfigDir: func() (string, error) { return t.TempDir(), nil },
+		loadCredential: func(auth.PairingConfig) (pairingCredential, error) {
+			loads++
+			return nil, errors.New("must not load")
+		},
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"pairing", "show", "extra"}, &stdout, &stderr, deps); code != 2 {
+		t.Fatalf("unexpected argument exit=%d stderr=%q", code, stderr.String())
+	}
+	if loads != 0 || stdout.Len() != 0 {
+		t.Fatalf("unexpected argument loaded credential=%d stdout=%q", loads, stdout.String())
+	}
+}
 
 type fakeMCPProcess struct {
 	run    bool

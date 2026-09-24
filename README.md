@@ -1,63 +1,86 @@
 # Excel Live MCP
 
-Локальный мост между MCP-клиентом и открытой книгой Excel: Go host и TypeScript Office.js Add-in. Первая проверяемая платформа — Excel for Mac.
+Локальный мост между MCP-клиентом и **открытой** книгой Excel. Go-процесс `serve` держит HTTPS relay, Office.js Add-in работает внутри Excel, отдельный `mcp` subprocess обслуживает stdio-клиент. Первая проверяемая платформа — Excel for Mac; сборки также создаются для Windows, но работа на Windows-host пока не подтверждена.
 
-## Текущий статус
+Проект **ещё не готов к публичному релизу**: остаются Mac integration/acceptance checks, Windows smoke test и оформление прав на заимствованный код. Точный прогресс — в [OpenSpec tasks](openspec/changes/build-excel-live-mcp-mvp/tasks.md).
 
-Реализованы подготовительный каркас, общий протокол, конкурентный registry workbook sessions и durable operation journal: mutation identity сохраняется до dispatch, известный `operation_id` не создает повторную delivery, а незавершенная отправленная операция после рестарта остается `unknown`. Полные terminal bodies отделены от бессрочного payload-free ledger и очищаются по настраиваемым TTL/quota (по умолчанию 24 часа и 256 MiB) без удаления дедупликации и recovery metadata. Работающий Add-in может после рестарта relay возобновить точную session по memory-only credential; совпадающие имена книг не используются для сопоставления. Схемы 16 инструментов и transport envelopes проверяются в Go/TypeScript, типы генерируются из общего источника, а явно переданные обработчики регистрируются через официальный Go MCP SDK. Команда `serve` собирает loopback-only HTTPS host с health, authenticated SSE/ACK/result/control endpoints, встроенными production Add-in assets, graceful shutdown, periodic cleanup и exclusive state-directory lock; явный `--assets-dir` сохраняет отдельный Vite development mode. Отдельная команда `mcp` запускает официальный stdio transport, безопасно загружает pairing credential, ходит к существующему relay напрямую без environment proxy, лениво получает relay-issued client id и публикует реализованные `list_workbooks`/`switch_workbook`. Каждый stdio process хранит независимый выбранный workbook; explicit session фиксируется на конкретном вызове и не меняет выбор. `doctor` независимо проверяет manifest origin, pairing, TLS, health и наличие подключённой workbook. Pairing boundary генерирует и атомарно сохраняет owner-only 256-bit secret, повторно использует его после старта либо принимает явную конфигурацию и предоставляет constant-time bearer validation. Независимый durable HMAC-SHA256 keyring сохраняет старые verification keys при обычной rotation и требует явного подтверждения необратимого revoke. Browser requests проходят точную production/dev origin allowlist; внешний numeric bind требует явного unsafe-флага. Host-facing control boundary перечисляет и проверяет подключённые sessions и принимает только команды с уже зафиксированной явной workbook target; общего selected-workbook состояния в relay нет. Session registration endpoint, рабочие обработчики Excel и rollback пока отсутствуют. Add-in пока остаётся статической страницей без доступа к книге.
+## Установка и сборка
 
-План реализации находится в [OpenSpec change](openspec/changes/build-excel-live-mcp-mvp/tasks.md). Расширение API будет возможно только после ранней сквозной проверки G1: две книги, независимые клиенты, безопасная запись/rollback и потеря ответа без повторного изменения.
-
-## Проверки без Excel
-
-Для разработки нужны Go 1.26 и Node.js 22 (от 22.12) либо 24+ с npm. Версии зависимостей Add-in фиксируются в его lockfile. Из корня проекта:
+Нужны Go 1.26, Node.js 22.12+ или 24+ и npm. Из корня репозитория:
 
 ```sh
 npm run setup
 npm run check
+npm run build
 ```
 
-Команды работают без Make и без обязательного Unix shell, чтобы один workflow можно было использовать на macOS и Windows. Windows пока не проверен на реальном host.
+Готовый бинарник: `.build/bin/excel-live-mcp` (`.exe` на Windows). `npm run build` сначала собирает Add-in, затем встраивает production assets в Go-бинарник; при запуске `addin/dist` не нужен. `npm run crossbuild` создаёт `darwin/arm64`, `darwin/amd64`, `windows/amd64` и [manifest с контрольными суммами](docs/release-build.md). Это локальные артефакты, не опубликованный релиз. `npm run check` выполняет lint, typecheck, тесты и сборку; живой Excel в этот набор не входит. `npm run clean` удаляет только воспроизводимые build outputs.
 
-| Команда | Назначение |
-| --- | --- |
-| `npm run setup` | Проверка Go, загрузка Go modules и установка Add-in dependencies через `npm ci` |
-| `npm test` | Тесты workspace tooling, Go и Add-in |
-| `npm run lint` | Проверка gofmt, go vet и Add-in lint |
-| `npm run typecheck` | Проверка актуальности сгенерированных типов протокола и TypeScript |
-| `npm run format` | Форматирование Go и Add-in |
-| `npm run build` | Сборка Add-in и Go executable |
-| `npm run check` | Lint, typecheck, tests и build |
-| `npm run clean` | Удаление только `.build/` и `addin/dist/` |
+## Первый запуск на Mac
 
-Go build/module caches и npm cache дочерних команд находятся в `.cache/`, Go executable — в `.build/bin/`, Add-in build — в `addin/dist/`. `clean` сохраняет исходники, `node_modules`, caches и настройки; symbolic-link targets отклоняются. Удаленные build outputs восстанавливаются командой `build`.
+1. Подготовьте HTTPS-сертификат и private key для `localhost` с подходящим SAN. Сертификат должен быть доверен **macOS/Excel** и MCP-клиенту. Программа не выпускает сертификат и не меняет trust store. Если используете свою CA, её PEM-файл передайте в `--tls-ca` для `mcp`/`doctor`; одного этого флага недостаточно для доверия Excel. Не добавляйте private key в Git.
+2. Перед первым запуском создайте signing keyring, убедитесь, что порт `3000` свободен, и запустите relay (пути замените абсолютными):
 
-Проверка схем OpenSpec отдельно: `openspec validate build-excel-live-mcp-mvp --strict`. Это не заменяет проверки работающего Excel.
+   ```sh
+   ./.build/bin/excel-live-mcp init --state-dir /absolute/path/to/private-state
+   ./.build/bin/excel-live-mcp serve \
+     --tls-cert /absolute/path/to/localhost.crt \
+     --tls-key /absolute/path/to/localhost.key \
+     --state-dir /absolute/path/to/private-state
+   ```
 
-Контракт, именование параметров и границы валидации описаны в [документации протокола](docs/protocol.md). Go и TypeScript проверяют один набор из 176 valid/invalid примеров; дополнительные тесты проверяют регистрацию MCP и отклонение некорректных сообщений. После изменения `shared/schemas/protocol.json` обновите типы: `npm --prefix addin run generate:protocol`.
+   Default listener — `127.0.0.1:3000`, а origin манифеста — `https://localhost:3000`. На проверенном Mac `localhost` сначала разрешался в `::1`, где relay не слушает. Если возникла эта проблема, сделайте **временную копию** манифеста для sideload, замените в ней оба `https://localhost:3000` на `https://127.0.0.1:3000`, запустите `serve` с `--origin https://127.0.0.1:3000`, а `mcp`/`doctor` — с `--relay https://127.0.0.1:3000` и `doctor --manifest <временная копия>`. Сертификат должен иметь IP SAN `127.0.0.1`. Не меняйте только один из адресов: origin и manifest должны совпадать. Если меняете port, аналогично согласуйте все адреса. State directory должен оставаться доступен только владельцу.
+3. Во втором терминале **явно** выведите pairing secret:
 
-Граница возобновления открытой workbook после рестарта relay описана в [документации session continuity](docs/session-continuity.md). Перезапуск Add-in или повторное открытие файла создают новую session и не переносят recovery по совпадению имени.
+   ```sh
+   ./.build/bin/excel-live-mcp pairing show --state-dir /absolute/path/to/private-state
+   ```
 
-Состояния durable mutation, ручная проверка неизвестного исхода и консервативные правила хранения/очистки workbook snapshots описаны в [operation recovery guide](docs/operation-recovery.md). Истечение result-cache body само по себе не удаляет recovery data из книги.
+   Введите его в форму Add-in. Команда ничего не генерирует и показывает secret только в stdout по прямому запросу; не вставляйте его в скриншоты, общие логи или настройки репозитория. Если `serve` запущен с `EXCEL_LIVE_MCP_PAIRING_SECRET`, тот же environment должен быть доступен командам `pairing show` и `mcp`.
+4. Загрузите [манифест](addin/manifest.xml) в Excel for Mac. По [инструкции Microsoft](https://learn.microsoft.com/en-us/office/dev/add-ins/testing/sideload-an-office-add-in-on-mac) для ручного sideload скопируйте его в `/Users/<username>/Library/Containers/com.microsoft.Excel/Data/Documents/wef`, перезапустите Excel и откройте через Home → Add-ins. Откройте нужную книгу и дождитесь подключения панели. Для нескольких книг панель должна быть открыта в каждой книге отдельно.
+5. Запустите диагностику после подключения книги:
 
-Отдельный от pairing credential durable HMAC keyring, его rotation/revocation и fail-closed persistence описаны в [документации signing keyring](docs/signing-keyring.md).
+   ```sh
+   ./.build/bin/excel-live-mcp doctor \
+     --state-dir /absolute/path/to/private-state \
+     --manifest /absolute/path/to/addin/manifest.xml \
+     --tls-ca /absolute/path/to/localhost-ca.pem
+   ```
 
-Сетевые ограничения HTTPS boundary, lifecycle, pairing и transport/control endpoints описаны в [документации relay HTTPS](docs/relay-https.md), запуск host — в [`serve` guide](docs/serve.md), stdio subprocess — в [`mcp` guide](docs/mcp.md), а readiness checks — в [`doctor` guide](docs/doctor.md). Pairing UI/явный вывод, session registration и Add-in transport loop ещё не подключены.
+   Уберите `--tls-ca`, если сертификат уже доверен системными roots. Ноль подключённых книг — ошибка готовности, даже когда `/health` отвечает. Подробности: [serve](docs/serve.md), [doctor](docs/doctor.md), [HTTPS boundary](docs/relay-https.md).
 
-Полный локальный путь чтения через реальный Excel измеряется отдельной opt-in командой `excel-live-mcp perf`; подготовка, JSON-отчёт и нефлейковая политика latency-порогов описаны в [performance guide](docs/performance.md).
+## Подключение MCP-клиента и Codex
 
-## TypeScript protocol
-
-Единый источник протокольных типов и проверок — [`shared/schemas/protocol.json`](shared/schemas/protocol.json). Add-in использует Draft 2020-12 validator; типы в `addin/src/bridge/protocol.generated.ts` генерируются из этой схемы. После изменения схемы запустите `npm --prefix addin run generate:protocol`; `npm run typecheck` и `npm run build` намеренно завершаются ошибкой при расхождении сгенерированного файла. Общие valid/invalid cases лежат в `shared/fixtures/protocol.json` и выполняются как Go- и TypeScript contract tests.
-
-## Add-in и HTTPS
+Команда `mcp` использует stdio и подключается к **уже запущенному** `serve`; второй relay она не запускает. Пример для Codex CLI (используйте абсолютный путь к бинарнику):
 
 ```sh
-npm --prefix addin run dev
+codex mcp add excel-live-mcp -- /absolute/path/to/excel-live-mcp mcp \
+  --relay https://localhost:3000 \
+  --state-dir /absolute/path/to/private-state \
+  --tls-ca /absolute/path/to/localhost-ca.pem
+codex mcp list
 ```
 
-Development preview предназначен только для обычного браузера и слушает loopback. Manifest указывает будущий доверенный HTTPS origin Go host; браузерный preview не является способом sideload в Excel. Сертификаты, доверие ОС и sideload на этом этапе не устанавливаются. Не добавляйте private keys или secrets в исходники.
+Если системный trust уже настроен, опустите `--tls-ca`. При необходимости можно задать тот же сервер вручную в конфигурации Codex как `command` и `args`; синтаксис регистрации описан в [официальной документации Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli). `mcp` берёт pairing state из того же `--state-dir`; secret не передаётся аргументом командной строки. Другие MCP-клиенты должны запускать тот же executable в stdio-режиме. См. [mcp guide](docs/mcp.md).
 
-## Происхождение кода
+Сначала вызовите `list_workbooks`, затем `switch_workbook` с точным `session`. Имя книги — только отображаемые метаданные; при двух открытых книгах не выбирайте target по имени. Выбор локален для каждого MCP-соединения, новый subprocess начинает без выбора. Перед изменением проверяйте live context и нужные диапазоны; для мутации задавайте уникальный `operation_id`. При неизвестном исходе смотрите `get_operation_status`, **не повторяйте запись с новым id**. Восстановление поддержано не для всех действий; сверяйте `restore_supported` и [recovery guide](docs/operation-recovery.md).
 
-Сведения о проектах-донорах и статусе разрешений: [NOTICE](NOTICE) и [provenance](docs/provenance.md). Разрешение автора `open-excel` сообщено пользователем; отдельная лицензия для публичного распространения всего проекта пока не выбрана.
+Сейчас CLI публикует 10 инструментов: `list_workbooks`, `switch_workbook`, `get_operation_status`, `get_workbook_context`, `get_selection`, `get_range`, `find`, `inspect_formula`, `set_range`, `restore_operation`. Обработчики `modify_sheet`, `modify_structure`, `modify_object`, `recalculate` есть в Add-in, но **не опубликованы в CLI**. Экспериментальные `copy_range` и `execute_officejs` закрыты до специальных Mac-проверок. Наличие схемы инструмента не означает его публикацию. Контракт: [docs/protocol.md](docs/protocol.md).
+
+## Если не подключается
+
+| Симптом | Что проверить |
+| --- | --- |
+| `serve` не открыл порт | Порт `3000` уже занят, указан неверный key/certificate или state directory занят другим `serve`. Не завершайте чужой процесс вслепую. |
+| Excel показывает ошибку HTTPS/пустую панель | Сертификат доверен именно Excel/macOS, SAN включает используемый hostname/IP, manifest origin и `serve --origin` совпадают, taskpane URL открывается. Проверьте известный конфликт IPv6 `localhost`/IPv4 listener выше. |
+| `pairing show` сообщает `pairing state missing` | Сначала запустите `serve` с тем же `--state-dir`; если secret задан environment, передайте его и этой команде. |
+| Панель не подключает книгу | Проверьте введённый secret, запущенный `serve`, доступность HTTPS, статус панели и отдельное открытие Add-in в нужной книге. |
+| `doctor` проходит TLS/health, но не sessions | Откройте книгу и Add-in, дождитесь регистрации; `/health` не доказывает готовность Excel. |
+| MCP сообщает `WORKBOOK_NOT_CONNECTED` | Вызовите `list_workbooks`/`switch_workbook`; проверьте, что `mcp` и `serve` используют одинаковые state directory и relay origin. |
+| Mutation вернула `unknown` | Сверьте `get_operation_status` и живую книгу; автоматический повтор небезопасен. |
+
+## Разработка, безопасность и права
+
+Add-in browser-only preview: `npm --prefix addin run dev`. Он не заменяет trusted HTTPS sideload. Mac integration suite запускается отдельно по [инструкции тестов](tests/e2e/README.md). Дополнительные материалы: [session continuity](docs/session-continuity.md), [performance](docs/performance.md), [контекст проектов пользователей](docs/workbook-project-context.md).
+
+Происхождение адаптированных частей и границы разрешения автора зафиксированы в [NOTICE](NOTICE) и [provenance](docs/provenance.md). Пользователь сообщил о согласии автора `open-excel` на копирование; письменные условия публичного распространения не приложены, собственная лицензия проекта не выбрана. До публичной поставки эти вопросы необходимо закрыть.

@@ -70,6 +70,7 @@ type pairingCredential interface {
 	mcpserver.RequestAuthorizer
 	Close()
 	Source() auth.PairingSource
+	Reveal() string
 }
 
 type mcpProcess interface {
@@ -110,7 +111,6 @@ func Run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 }
 
 func run(ctx context.Context, arguments []string, stdout, stderr io.Writer, deps dependencies) int {
-	_ = stdout
 	if len(arguments) == 0 {
 		writeUsage(stderr)
 		return 2
@@ -120,6 +120,8 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer, deps
 		return runInit(arguments[1:], stderr, deps)
 	case "serve":
 		return runServe(ctx, arguments[1:], stderr, deps)
+	case "pairing":
+		return runPairing(arguments[1:], stdout, stderr, deps)
 	case "mcp":
 		return runMCP(ctx, arguments[1:], stderr, deps)
 	case "doctor":
@@ -136,8 +138,64 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer, deps
 	}
 }
 
+func runPairing(arguments []string, stdout, stderr io.Writer, deps dependencies) int {
+	if len(arguments) == 0 || arguments[0] != "show" {
+		fmt.Fprintln(stderr, "Usage: excel-live-mcp pairing show [--state-dir <path>]")
+		return 2
+	}
+	options, help, err := parsePairingShowOptions(arguments[1:], stderr, deps)
+	if help {
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "excel-live-mcp pairing show: %v\n", err)
+		return 2
+	}
+	credential, err := deps.loadCredential(auth.PairingConfig{
+		Directory:        filepath.Join(options.stateDirectory, "auth"),
+		ConfiguredSecret: deps.getenv(pairingSecretEnvironment),
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "excel-live-mcp pairing show: %v\n", err)
+		return 1
+	}
+	defer credential.Close()
+	secret := credential.Reveal()
+	if secret == "" {
+		fmt.Fprintln(stderr, "excel-live-mcp pairing show: pairing credential is empty")
+		return 1
+	}
+	if _, err := fmt.Fprintln(stdout, secret); err != nil {
+		fmt.Fprintf(stderr, "excel-live-mcp pairing show: write secret: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
 type initOptions struct {
 	stateDirectory string
+}
+
+func parsePairingShowOptions(arguments []string, stderr io.Writer, deps dependencies) (initOptions, bool, error) {
+	configDirectory, err := deps.userConfigDir()
+	if err != nil {
+		return initOptions{}, false, fmt.Errorf("resolve user config directory: %w", err)
+	}
+	options := initOptions{stateDirectory: filepath.Join(configDirectory, "excel-live-mcp")}
+	flags := flag.NewFlagSet("excel-live-mcp pairing show", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.StringVar(&options.stateDirectory, "state-dir", options.stateDirectory, "serve state directory containing pairing configuration")
+	if err := flags.Parse(arguments); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return initOptions{}, true, nil
+		}
+		return initOptions{}, false, err
+	}
+	if flags.NArg() != 0 {
+		return initOptions{}, false, fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	options.stateDirectory, err = filepath.Abs(options.stateDirectory)
+	return options, false, err
 }
 
 func runInit(arguments []string, stderr io.Writer, deps dependencies) int {
@@ -829,5 +887,5 @@ func validateAssetsDirectory(directory string) error {
 }
 
 func writeUsage(writer io.Writer) {
-	fmt.Fprintln(writer, "Usage: excel-live-mcp <init|serve|mcp|doctor|perf> [options]")
+	fmt.Fprintln(writer, "Usage: excel-live-mcp <init|serve|pairing|mcp|doctor|perf> [options]")
 }

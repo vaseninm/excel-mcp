@@ -352,6 +352,24 @@ func TestLoadPairingCredentialAuthorizesWithoutExposingSecret(t *testing.T) {
 	}
 }
 
+func TestPairingCredentialRevealRequiresExplicitCallAndStopsAfterClose(t *testing.T) {
+	secret := testPairingSecret(0x6a)
+	credential, err := LoadPairingCredential(PairingConfig{ConfiguredSecret: secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := credential.Reveal(); got != secret {
+		t.Fatal("explicit reveal returned the wrong credential")
+	}
+	if strings.Contains(fmt.Sprint(credential), secret) {
+		t.Fatal("ordinary credential formatting revealed the secret")
+	}
+	credential.Close()
+	if got := credential.Reveal(); got != "" {
+		t.Fatal("closed credential revealed a secret")
+	}
+}
+
 func TestLoadPairingCredentialNeverCreatesMissingState(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "missing")
 	if _, err := LoadPairingCredential(PairingConfig{Directory: directory}); !errors.Is(err, ErrPairingStateMissing) {

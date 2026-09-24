@@ -1,6 +1,6 @@
 # Происхождение материалов
 
-Этот реестр относится к начальному каркасу проекта — задачам 1.2–1.4 изменения `build-excel-live-mcp-mvp`. Он отличает уже адаптированные материалы от запланированного переноса. Уведомления об авторстве и полный текст MIT донора сохранены в [NOTICE](../NOTICE). Собственная лицензия проекта пока не выбрана; этот документ её не устанавливает.
+Этот реестр начат для задач 1.2–1.4 изменения `build-excel-live-mcp-mvp` и фиксирует подтверждённые источники адаптированных материалов. Часть описаний ниже относится к состоянию на момент конкретного переноса, а не к текущей публикации MCP-инструментов; актуальный API указан в [mcp guide](mcp.md). Уведомления об авторстве и полный текст MIT донора сохранены в [NOTICE](../NOTICE). Собственная лицензия проекта пока не выбрана; этот документ её не устанавливает. Перед публичным релизом нужен повторный полный provenance/license audit текущего дерева.
 
 ## Проверенные источники
 
@@ -37,7 +37,7 @@ Taskpane UI, проверки и сопроводительная докумен
 | --- | --- | --- |
 | `src/lib/excel/a1.ts` | `addin/src/excel/a1.ts` | Сохранены преобразования A1 row/column; добавлены `$` markers, canonical rectangles, реальные границы A:XFD/1:1048576 и отказ от qualified/unbounded addresses. |
 | `src/lib/adapters/types.ts`, `src/lib/types/workbook.ts` | `addin/src/excel/types.ts` | Граница adapter сокращена до непубличного foundation `setRange`; agent/chat types исключены, transport/session остаются вне Excel layer. |
-| `src/lib/adapters/officeWorkbook.ts` | `addin/src/excel/office-workbook-adapter.ts` | Сохранено строгое разделение native `Range.values`/`Range.formulas`; добавлены размерности матриц, mixed slots, защита буквальных строк с начальными `+`/`-`/`=`/`'` и один batch/sync plan. Handler ещё не опубликован. |
+| `src/lib/adapters/officeWorkbook.ts` | `addin/src/excel/office-workbook-adapter.ts` | Сохранено строгое разделение native `Range.values`/`Range.formulas`; добавлены размерности матриц, mixed slots, защита буквальных строк с начальными `+`/`-`/`=`/`'` и один batch/sync plan. Текущий `set_range` опубликован после отдельного recovery gate. |
 
 Тесты `addin/tests/excel-adapter.test.mjs` характеризуют как сохранённые идеи донора, так и новые ограничения проекта. Донорский image compositor, preview/chat функции и другие handlers в этот перенос не входят.
 
@@ -68,23 +68,11 @@ Go-модели `internal/relay` и `internal/sessions` написаны зан�
 
 Донорские unsigned restore tokens, backup-copy orchestration и preview из этих методов не переносились: destructive preview, подписанный recovery contract и snapshot lifecycle реализуются отдельно по разделу 10 OpenSpec. `addin/tests/structure-adapters.test.mjs` фиксирует наблюдаемое поведение перенесённых примитивов. Публичные `modify_sheet` и базовые row/column actions `modify_structure` используют эти adapters; delete до раздела 10 честно сообщает `restore_supported: false`.
 
-## Планируемое переиспользование — ещё не перенесено
+## Последующие адаптации и граница аудита
 
-Следующий список фиксирует источники для будущих согласованных блоков, а не утверждает наличие реализации.
+После первоначального реестра transport loop Add-in адаптировал SSE/reconnect/acknowledgement pattern из `addin/src/taskpane/taskpane.ts` донора `henrysouchien/excel-mcp` в `addin/src/bridge/transport.ts` и соседние модули. Go MCP server/registry реализованы для этого проекта с опорой на SDK и поведенческие требования, а не включением Python runtime донора. `addin/src/excel/sheets.ts` и `structure.ts` используют описанные выше выборочные OfficeService operations; прочие object adapters требуют отдельной построчной инвентаризации перед публичной поставкой. Этот раздел **не** утверждает, что весь license inventory уже завершён.
 
-Из open-excel:
-
-- `src/lib/agent/tools.ts` — структура tool boundary как ориентир; agent runtime не переносится.
-- оставшиеся методы `src/lib/adapters/officeWorkbook.ts` — только по отдельным будущим задачам; нативный `new Function` не переносится.
-
-Из henrysouchien/excel-mcp под MIT:
-
-- `python/excel_mcp/mcp_server.py`, `python/excel_mcp/tool_registry.py` — поведенческий эталон для будущих частей Go MCP server и tool registry; не Python runtime нашего продукта.
-- `addin/src/taskpane/taskpane.ts` — выбранные SSE/reconnect/acknowledgement patterns.
-- оставшиеся методы `addin/src/taskpane/services/OfficeService.ts` — только по отдельным будущим задачам; snapshot-copy формул в A1 не переносится.
-- `python/tests/test_http_transport.py`, `python/tests/test_workbook_tools.py` — тестовые сценарии для последующего поэтапного портирования.
-
-Небезопасный `new Function` из donor escape hatch не включается в продукт. Characterization baseline сохраняет только orchestration semantics через обязательную dependency injection; безопасная замена определена в design и не реализована одним лишь указанием источника.
+Небезопасный `new Function` из donor escape hatch не включён в production. Characterization baseline сохраняет только orchestration semantics через dependency injection; ограниченный interpreter разработан отдельно и до Mac gate не опубликован в обычном Add-in build.
 
 ## Как поддерживать реестр
 

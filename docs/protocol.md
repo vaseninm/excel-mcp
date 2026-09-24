@@ -137,18 +137,18 @@ Add-in и не хранит общий selected-workbook state MCP-клиент�
 
 Pairing-secret validator реализован отдельно от transport: он генерирует либо
 принимает конфигурационный 256-bit credential, повторно использует owner-only
-state и сравнивает bearer constant-time. Session registration подключается в
-Add-in transport-задаче; pairing secret пока не выводится, поскольку явный
-CLI/taskpane pairing workflow ещё не реализован.
+state и сравнивает bearer constant-time. Add-in регистрирует session после
+ручного ввода secret, полученного только через явное `pairing show`.
 
-Пока не реализованы публичный MCP status handler, Excel
-execution, snapshot, подписи токенов, cursor registry и
-ограниченный интерпретатор. Наличие строки token не доказывает её подлинность;
-regex A1 не доказывает геометрию, grid bounds или существование диапазона.
-Проверки размерностей, внешних ссылок, object-specific rule semantics, Office
-capabilities, UTF-8/AST/runtime budgets и состояния workbook выполняются
-соответствующими адаптерами до исполнения. До их реализации обработчики не
-подключаются.
+Реализованы публичный MCP status handler, Excel execution, snapshot,
+подписи restore tokens, cursor registry и ограниченный interpreter. Это не
+означает публикацию всех схем как инструментов: текущий CLI регистрирует только
+10 перечисленных в [mcp guide](mcp.md), а interpreter закрыт Mac integration
+gate. Наличие строки token не доказывает её подлинность; regex A1 не доказывает
+геометрию, grid bounds или существование диапазона. Проверки размерностей,
+внешних ссылок, object-specific rule semantics, Office capabilities и
+UTF-8/AST/runtime budgets выполняются соответствующими адаптерами до
+исполнения. Live capability также требует проверки на целевых версиях Excel.
 
 Go и TypeScript используют один набор `shared/fixtures/protocol.json`.
 Генерируемые TypeScript-типы не заменяют runtime validation (условные

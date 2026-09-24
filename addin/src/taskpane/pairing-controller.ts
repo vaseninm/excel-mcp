@@ -20,7 +20,7 @@ export interface PairingView {
 }
 
 const messages = {
-  unpaired: "Не подключено. Введите pairing secret из вывода `serve`.",
+  unpaired: "Не подключено. Введите pairing secret из команды `pairing show`.",
   restored: "Secret сохранён в этом профиле Excel.",
   accepted: "Secret принят.",
   ephemeral: "Secret принят, но это хранилище недоступно — он будет забыт при закрытии панели.",

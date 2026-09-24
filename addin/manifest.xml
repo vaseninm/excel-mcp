@@ -12,7 +12,7 @@
   <ProviderName>Excel Live MCP contributors</ProviderName>
   <DefaultLocale>ru-RU</DefaultLocale>
   <DisplayName DefaultValue="Excel Live MCP" />
-  <Description DefaultValue="Local Excel bridge. Development scaffold; workbook operations are not implemented." />
+  <Description DefaultValue="Local bridge between an MCP client and an open Excel workbook." />
   <AppDomains>
     <AppDomain>https://localhost:3000</AppDomain>
   </AppDomains>

@@ -145,6 +145,6 @@
 - [ ] 13.3 Пройти все 20 acceptance steps из ТЗ через реальный MCP client, две одновременно открытые книги и визуальную проверку Excel.
 - [x] 13.4 Настроить reproducible cross-build минимум для `darwin/arm64`, `darwin/amd64` и `windows/amd64` с embedded Add-in assets.
 - [ ] 13.5 Проверить `doctor` и запуск binary на macOS; подготовить Windows smoke-test procedure до появления Windows test host.
-- [ ] 13.6 Добавить README с установкой, certificate/sideload, pairing, `serve`/`mcp`, подключением Codex и troubleshooting.
-- [ ] 13.7 Добавить MODEL/DECISIONS/CHANGELOG conventions для проектов пользователей без автоматического логирования мелких правок.
+- [x] 13.6 Добавить README с установкой, certificate/sideload, pairing, `serve`/`mcp`, подключением Codex и troubleshooting.
+- [x] 13.7 Добавить MODEL/DECISIONS/CHANGELOG conventions для проектов пользователей без автоматического логирования мелких правок.
 - [ ] 13.8 Подготовить лицензирование/attribution, разрешение автора, release artifacts и финальный handoff report с известными platform limitations.
