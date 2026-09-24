@@ -12,7 +12,7 @@
 ## Непройденные gate и ограничения
 
 - Mac integration suite для формул/структуры, удаления, расширенного rollback, объектов и restricted Office.js нужно выполнить на **новой одноразовой книге** по [tests/e2e/README.md](../tests/e2e/README.md), записав фактические версии и capability matrix. Пока соответствующие OpenSpec пункты открыты.
-- Все 20 acceptance steps ТЗ через настоящий MCP-клиент, две одновременно открытые книги и визуальный Excel ещё не подтверждены.
+- Все 20 acceptance steps ТЗ через настоящий MCP-клиент, две одновременно открытые книги и визуальный Excel ещё не подтверждены. [Пошаговый runbook](acceptance-runbook.md) отдельно помечает шаги 13, 17 и 18, которые сейчас блокируются непубличными инструментами; ручной test wiring не считается прохождением.
 - Полный `doctor` с подключённой книгой не подтверждён в текущем release pass; Windows binary cross-built, но не запускался на Windows. [Windows smoke procedure](windows-smoke.md) подготовлена.
 - CLI публикует 10 работающих инструментов. Реализованные в Add-in `modify_sheet`, `modify_structure`, `modify_object`, `recalculate` не подключены к CLI по текущему решению пользователя; `copy_range` и `execute_officejs` также закрыты до Mac gate. `tools/list`, а не схема, определяет доступный API.
 - На проверенном Mac `localhost` разрешался сначала в `::1`, но default listener — только IPv4 `127.0.0.1`; ранний G1 использовал временный IPv4 manifest. До согласованного изменения defaults см. workaround в [README](../README.md).
