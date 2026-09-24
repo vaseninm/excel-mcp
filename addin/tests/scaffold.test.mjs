@@ -63,6 +63,10 @@ test("taskpane offers pairing and publishes only the recovery-gated mutation sli
     main,
     /VITE_EXCEL_LIVE_MCP_INTEGRATION_COPY_RANGE === "1"[\s\S]*createCopyRangeIntegrationHandler/,
   );
+  assert.match(
+    main,
+    /VITE_EXCEL_LIVE_MCP_INTEGRATION_OFFICEJS === "1"[\s\S]*createOfficeJsScriptHandler/,
+  );
 
   const packageJson = JSON.parse(await read("package.json"));
   assert.deepEqual(packageJson.dependencies, {
@@ -149,6 +153,11 @@ test("production build emits taskpane and resolves every local asset reference",
     /copy_range requires an operation id/,
     "normal production build must not register the integration-only copy handler",
   );
+  assert.doesNotMatch(
+    productionSource,
+    /Executed the confirmed restricted Office\.js script/,
+    "normal production build must not contain the integration-only script handler",
+  );
 
   const integrationResult = await build({
     root: fileURLToPath(root),
@@ -166,5 +175,23 @@ test("production build emits taskpane and resolves every local asset reference",
     integrationSource,
     /copy_range requires an operation id/,
     "integration build must register the native copy handler",
+  );
+
+  const officeJsIntegrationResult = await build({
+    root: fileURLToPath(root),
+    logLevel: "silent",
+    define: {
+      "import.meta.env.VITE_EXCEL_LIVE_MCP_INTEGRATION_OFFICEJS": JSON.stringify("1"),
+    },
+    build: { write: false },
+  });
+  assert.ok("output" in officeJsIntegrationResult);
+  const officeJsIntegrationSource = officeJsIntegrationResult.output
+    .map((entry) => (entry.type === "chunk" ? entry.code : String(entry.source)))
+    .join("\n");
+  assert.match(
+    officeJsIntegrationSource,
+    /Executed the confirmed restricted Office\.js script/,
+    "Office.js integration build must register only the restricted script handler",
   );
 });

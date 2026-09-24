@@ -5,7 +5,8 @@ disposable workbook. The normal production taskpane does not publish
 `copy_range` until copy-specific recovery is implemented.
 
 Build the taskpane with
-`VITE_EXCEL_LIVE_MCP_INTEGRATION_COPY_RANGE=1`, serve it through the local HTTPS
+`VITE_EXCEL_LIVE_MCP_INTEGRATION_COPY_RANGE=1` and
+`VITE_EXCEL_LIVE_MCP_INTEGRATION_OFFICEJS=1`, serve it through the local HTTPS
 relay, open the installed add-in in a new blank workbook, and run:
 
 ```sh
@@ -13,6 +14,8 @@ EXCEL_LIVE_MCP_E2E_RELAY=https://127.0.0.1:3000 \
 EXCEL_LIVE_MCP_E2E_STATE_DIR=/absolute/path/to/state \
 EXCEL_LIVE_MCP_E2E_TLS_CA=/absolute/path/to/localhost.crt \
 EXCEL_LIVE_MCP_E2E_WORKBOOK=Book1 \
+EXCEL_LIVE_MCP_E2E_EXCEL_VERSION=actual-version \
+EXCEL_LIVE_MCP_E2E_OFFICEJS_VERSION=actual-version \
 go test -tags excelintegration ./tests/e2e -v
 ```
 
@@ -54,3 +57,9 @@ with:
 ```sh
 go test -tags excelintegration ./tests/e2e -run TestObjectCapabilityMatrix -v
 ```
+
+The restricted Office.js test requires both version variables above so its log
+is usable as release evidence. It creates a uniquely named temporary sheet,
+confirms the exact script through the relay, verifies a native write, proves that
+the delete preview is non-mutating, then confirms the exact delete script. The
+integration-only handler is absent from a normal production build.

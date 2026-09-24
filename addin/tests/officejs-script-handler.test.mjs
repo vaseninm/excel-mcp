@@ -247,10 +247,13 @@ test("dispatcher holds the workbook queue until confirmed Office.js execution se
   assert.deepEqual(calls, ["start:return 1;", "end:return 1;", "start:return 2;", "end:return 2;"]);
 });
 
-test("preview handler stays detached from the production taskpane", async () => {
+test("script handler is available only behind the explicit integration gate", async () => {
   const taskpaneSource = await readFile(
     new URL("../src/taskpane/main.ts", import.meta.url),
     "utf8",
   );
-  assert.doesNotMatch(taskpaneSource, /officejs-script-handler|execute_officejs/i);
+  assert.match(
+    taskpaneSource,
+    /VITE_EXCEL_LIVE_MCP_INTEGRATION_OFFICEJS === "1"[\s\S]*execute_officejs:[\s\S]*createOfficeJsScriptHandler/,
+  );
 });

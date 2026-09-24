@@ -21,6 +21,7 @@ import {
 import { officeWorkbookIdentity } from "../excel/identity";
 import { createOfficeObjectAdapters } from "../excel/office-object-adapters";
 import { OfficeWorkbookAdapter } from "../excel/office-workbook-adapter";
+import { createOfficeJsScriptHandler } from "../excel/officejs-script";
 import {
   HostVerifiedSetRangeRestorer,
   OfficeRecoveryStore,
@@ -97,6 +98,9 @@ function mount(): void {
       restore_operation: createRestoreOperationHandler(restorer),
       ...(import.meta.env.VITE_EXCEL_LIVE_MCP_INTEGRATION_COPY_RANGE === "1"
         ? { copy_range: createCopyRangeIntegrationHandler(adapter) }
+        : {}),
+      ...(import.meta.env.VITE_EXCEL_LIVE_MCP_INTEGRATION_OFFICEJS === "1"
+        ? { execute_officejs: createOfficeJsScriptHandler() }
         : {}),
     };
     const started = new AddinTransport({

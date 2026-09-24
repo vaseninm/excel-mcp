@@ -372,7 +372,7 @@ test("deadline reached during final sync is reported as an unknown outcome", asy
   assert.deepEqual(fake.events, [["context.sync"]]);
 });
 
-test("executor remains detached from the production dispatcher", async () => {
+test("executor remains detached from the dispatcher module", async () => {
   const taskpaneSource = await readFile(
     new URL("../src/taskpane/main.ts", import.meta.url),
     "utf8",
@@ -382,5 +382,6 @@ test("executor remains detached from the production dispatcher", async () => {
     "utf8",
   );
   assert.doesNotMatch(taskpaneSource, /officejs-script-executor|executeRestrictedOfficeJs/);
+  assert.match(taskpaneSource, /VITE_EXCEL_LIVE_MCP_INTEGRATION_OFFICEJS === "1"/);
   assert.doesNotMatch(dispatcherSource, /officejs-script-executor|executeRestrictedOfficeJs/);
 });
