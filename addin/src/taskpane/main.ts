@@ -10,12 +10,14 @@ import { RelayClient } from "../bridge/relay-client";
 import { AddinTransport, type TransportStatus, type WorkbookIdentity } from "../bridge/transport";
 import {
   createCopyRangeIntegrationHandler,
+  createDeleteRowsHandler,
   createModifyObjectHandler,
   createModifySheetHandler,
   createModifyStructureHandler,
   createReadHandlers,
   createRecalculateHandler,
   createRestoreOperationHandler,
+  createSetDataValidationHandler,
   createSetRangeHandler,
 } from "../excel/handlers";
 import { officeWorkbookIdentity } from "../excel/identity";
@@ -85,15 +87,18 @@ function mount(): void {
     const adapter = new OfficeWorkbookAdapter();
     const sheetAdapter = new OfficeSheetAdapter();
     const structureAdapter = new OfficeStructureAdapter();
+    const objectAdapters = createOfficeObjectAdapters();
     const recoveryStore = new OfficeRecoveryStore();
     const recovery = new SetRangeRecoveryCoordinator({ store: recoveryStore, client });
     const restorer = new HostVerifiedSetRangeRestorer({ store: recoveryStore, client });
     const handlers = {
       ...createReadHandlers(adapter, client),
-      modify_object: createModifyObjectHandler(createOfficeObjectAdapters()),
+      delete_rows: createDeleteRowsHandler(structureAdapter),
+      modify_object: createModifyObjectHandler(objectAdapters),
       modify_sheet: createModifySheetHandler(sheetAdapter),
       modify_structure: createModifyStructureHandler(structureAdapter),
       recalculate: createRecalculateHandler(adapter),
+      set_data_validation: createSetDataValidationHandler(objectAdapters.data_validation),
       set_range: createSetRangeHandler(adapter, recovery),
       restore_operation: createRestoreOperationHandler(restorer),
       ...(import.meta.env.VITE_EXCEL_LIVE_MCP_INTEGRATION_COPY_RANGE === "1"

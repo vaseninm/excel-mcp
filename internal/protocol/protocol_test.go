@@ -67,10 +67,10 @@ func TestToolDefinitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"copy_range", "execute_officejs", "find", "get_operation_status",
+		"copy_range", "delete_rows", "execute_officejs", "find", "get_operation_status",
 		"get_range", "get_selection", "get_workbook_context", "inspect_formula",
 		"list_workbooks", "modify_object", "modify_sheet", "modify_structure",
-		"recalculate", "restore_operation", "set_range", "switch_workbook",
+		"recalculate", "restore_operation", "set_data_validation", "set_range", "switch_workbook",
 	}
 	got := make([]string, len(definitions))
 	for i, definition := range definitions {

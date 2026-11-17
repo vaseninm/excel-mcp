@@ -102,6 +102,9 @@ function fakeExcel() {
       get type() {
         return state.validations.get(address)?.type ?? "None";
       },
+      get rule() {
+        return state.validations.get(address)?.rule;
+      },
       set rule(value) {
         const key = Object.keys(value)[0];
         const types = {
@@ -126,6 +129,12 @@ function fakeExcel() {
           ...(state.validations.get(address) ?? {}),
           ignoreBlanks: value,
         });
+      },
+      get errorAlert() {
+        return state.validations.get(address)?.errorAlert;
+      },
+      set errorAlert(value) {
+        state.validations.set(address, { ...state.validations.get(address), errorAlert: value });
       },
       load(properties) {
         state.operations.push({ kind: "load-validation", address, properties });
@@ -292,5 +301,42 @@ test("format and validation capability checks fail before Excel.run", async () =
       }),
     (error) => error.code === "API_NOT_SUPPORTED" && /1.8/.test(error.message),
   );
+  assert.equal(excel.state.runs, 0);
+});
+
+test("list validation requires explicit replacement for a partly validated range", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeDataValidationObjectAdapter(excel.run, () => true);
+  const input = {
+    sheet: "Data",
+    range: "A1:A3",
+    options: ["Общий", "Командный"],
+    allowBlank: false,
+    replace: false,
+  };
+  const address = "Data!A1:A3";
+  const previous = { type: "MixedCriteria" };
+  excel.state.validations.set(address, previous);
+  await assert.rejects(() => adapter.setList(input), { code: "INVALID_ARGUMENTS" });
+  assert.equal(excel.state.validations.get(address), previous);
+  await adapter.setList({ ...input, replace: true });
+  assert.deepEqual(excel.state.validations.get(address), {
+    type: "List",
+    rule: { list: { source: "Общий,Командный", inCellDropDown: true } },
+    ignoreBlanks: false,
+    errorAlert: { showAlert: true, style: "Stop", title: "", message: "" },
+  });
+});
+
+test("list validation rejects sources that Excel could misinterpret before Excel.run", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeDataValidationObjectAdapter(excel.run, () => true);
+  for (const options of [[], [" "], ["A,B"], ["A\nB"], [" =A1"], ["A".repeat(254), "B"]]) {
+    await assert.rejects(
+      () =>
+        adapter.setList({ sheet: "Data", range: "A1", options, allowBlank: true, replace: false }),
+      { code: "INVALID_ARGUMENTS" },
+    );
+  }
   assert.equal(excel.state.runs, 0);
 });

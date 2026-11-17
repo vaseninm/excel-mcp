@@ -132,6 +132,17 @@ func TestMCPSubprocessSurvivesUnavailableRelay(t *testing.T) {
 	defer subprocess.close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	tools, err := subprocess.session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("list tools: %v", err)
+	}
+	names := make(map[string]bool, len(tools.Tools))
+	for _, tool := range tools.Tools {
+		names[tool.Name] = true
+	}
+	if !names["delete_rows"] || !names["set_data_validation"] || names["modify_structure"] || names["modify_object"] {
+		t.Fatalf("unexpected workbook tools: %v", names)
+	}
 	result, err := subprocess.session.CallTool(ctx, &mcp.CallToolParams{Name: "list_workbooks"})
 	if err != nil {
 		t.Fatal(err)

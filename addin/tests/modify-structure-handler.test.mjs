@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadBridgeModule } from "./helpers/load-module.mjs";
 
-const { createModifyStructureHandler } = await loadBridgeModule("src/excel/handlers.ts");
+const { createDeleteRowsHandler, createModifyStructureHandler } =
+  await loadBridgeModule("src/excel/handlers.ts");
+const { Dispatcher } = await loadBridgeModule("src/bridge/dispatcher.ts");
 
 function command(args, operationId = "op-structure") {
   return {
@@ -126,6 +128,34 @@ function fakeStructureAdapter() {
     },
   };
 }
+
+test("delete_rows publishes a preview and forwards only confirmed whole-row deletion", async () => {
+  const fake = fakeStructureAdapter();
+  const dispatcher = new Dispatcher({ delete_rows: createDeleteRowsHandler(fake.adapter) });
+  const request = {
+    version: "1.0.0",
+    id: "delete-request",
+    nonce: "delete-nonce",
+    delivery_id: "delete-delivery",
+    tool: "delete_rows",
+    session: "session-1",
+  };
+  const args = { sheet: "Data", row: 4, count: 3 };
+  const preview = await dispatcher.dispatch({ ...request, arguments: args });
+  assert.equal(preview.result.affected_range, "4:6");
+  assert.equal(preview.result.requires_confirmation, true);
+  const rejected = await dispatcher.dispatch({ ...request, arguments: { ...args, force: true } });
+  assert.equal(rejected.error.code, "INVALID_ARGUMENTS");
+  assert.deepEqual(fake.calls, []);
+  const deletion = await dispatcher.dispatch({
+    ...request,
+    operation_id: "delete-confirmed",
+    arguments: { ...args, force: true, operation_id: "delete-confirmed" },
+  });
+  assert.equal(deletion.mutation_outcome, "applied");
+  assert.equal(deletion.result.restore_supported, false);
+  assert.deepEqual(fake.calls, [{ method: "deleteRows", input: { ...args, address: "4:6" } }]);
+});
 
 test("modify_structure delete previews validate geometry without touching Excel", async () => {
   const fake = fakeStructureAdapter();

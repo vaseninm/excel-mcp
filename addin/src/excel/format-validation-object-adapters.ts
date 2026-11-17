@@ -9,6 +9,11 @@ import type { ModifyObjectInput, ObjectAdapterResult, ObjectCapabilityAdapter } 
 
 type ExcelBatchRunner = <T>(batch: (context: Excel.RequestContext) => Promise<T>) => Promise<T>;
 type CapabilityCheck = (version: "1.6" | "1.8" | "1.17") => boolean;
+type ValidationSettings = {
+  readonly rule: Excel.DataValidationRule;
+  readonly ignoreBlanks?: boolean;
+  readonly errorAlert?: Excel.DataValidationErrorAlert;
+};
 type ConditionalRule =
   | { readonly type: "Custom"; readonly formula: string }
   | {
@@ -170,9 +175,7 @@ export class OfficeDataValidationObjectAdapter
   async execute(
     input: ModifyObjectInput & { readonly objectType: "data_validation" },
   ): Promise<ObjectAdapterResult> {
-    if (!this.#supportsApi("1.8")) {
-      throw new ExcelAdapterCapabilityError("data validation operations require ExcelApi 1.8");
-    }
+    this.#assertSupported();
     switch (input.action) {
       case "create":
         return this.#write(input, "create");
@@ -184,6 +187,49 @@ export class OfficeDataValidationObjectAdapter
       case "inspect":
       case "refresh":
         throw new ExcelAdapterCapabilityError(`data validation ${input.action} is not supported`);
+    }
+  }
+
+  async setList(input: {
+    readonly sheet: string;
+    readonly range: string;
+    readonly options: unknown;
+    readonly allowBlank: boolean;
+    readonly replace: boolean;
+  }) {
+    this.#assertSupported();
+    const address = localRange(input.range, "data validation range");
+    if (
+      !Array.isArray(input.options) ||
+      input.options.length === 0 ||
+      input.options.some(
+        (option) =>
+          typeof option !== "string" ||
+          option.trim() === "" ||
+          /[,\r\n\t]/.test(option) ||
+          option.includes("\0"),
+      )
+    ) {
+      throw new ExcelAdapterInputError(
+        "options must contain non-blank strings without commas or control characters",
+      );
+    }
+    const source = input.options.join(",");
+    if (source.trimStart().startsWith("=") || source.length > 255) {
+      throw new ExcelAdapterInputError(
+        "The list must be literal text and at most 255 characters including separators",
+      );
+    }
+    return this.#writeRule(input.sheet, address, input.replace ? "replace" : "create", {
+      rule: { list: { source, inCellDropDown: true } },
+      ignoreBlanks: input.allowBlank,
+      errorAlert: { showAlert: true, style: "Stop", title: "", message: "" },
+    });
+  }
+
+  #assertSupported() {
+    if (!this.#supportsApi("1.8")) {
+      throw new ExcelAdapterCapabilityError("data validation operations require ExcelApi 1.8");
     }
   }
 
@@ -199,40 +245,74 @@ export class OfficeDataValidationObjectAdapter
         throw new ExcelAdapterInputError("data_validation update cannot move to a different range");
       }
     }
-    const validation = dataValidationRule(input.rule);
+    const updated = await this.#writeRule(
+      input.sheet,
+      address,
+      action,
+      dataValidationRule(input.rule),
+    );
+    return {
+      workbook: updated.workbook,
+      sheet: updated.sheet,
+      sheetId: updated.sheetId,
+      objectType: input.objectType,
+      action: input.action,
+      affectedObject: updated.address,
+      details: { id: updated.address, range: updated.address, type: updated.type },
+    };
+  }
+
+  async #writeRule(
+    sheet: string,
+    address: string,
+    action: "create" | "update" | "replace",
+    validation: ValidationSettings,
+  ) {
     return this.#run(async (context) => {
-      const { workbook, worksheet } = await loadSheet(context, input.sheet);
+      const { workbook, worksheet } = await loadSheet(context, sheet);
       const range = worksheet.getRange(address);
+      const target = range.dataValidation;
       range.load("address");
-      range.dataValidation.load("type");
+      target.load("type");
       await context.sync();
-      const current = String(range.dataValidation.type);
+      const current = String(target.type);
       if (action === "create" && current !== "None") {
         throw new ExcelAdapterInputError(`Data validation already exists on '${range.address}'`);
       }
       if (action === "update" && current === "None") {
         throw new ExcelObjectNotFoundError("data validation", range.address);
       }
-      range.dataValidation.rule = validation.rule;
+      target.rule = validation.rule;
       if (validation.ignoreBlanks !== undefined) {
-        range.dataValidation.ignoreBlanks = validation.ignoreBlanks;
+        target.ignoreBlanks = validation.ignoreBlanks;
       }
-      range.dataValidation.load("type");
+      if (validation.errorAlert) {
+        target.errorAlert = validation.errorAlert;
+      }
+      target.load(validation.errorAlert ? "type,rule,ignoreBlanks,errorAlert" : "type");
       await context.sync();
-      if (String(range.dataValidation.type) === "None") {
+      const type = String(target.type);
+      if (type === "None") {
         throw new Error("Excel did not apply data validation");
       }
-      return result(
-        input,
-        workbook.name,
-        worksheet,
-        {
-          id: range.address,
-          range: range.address,
-          type: String(range.dataValidation.type),
-        },
-        range.address,
-      );
+      if (
+        validation.errorAlert &&
+        (type !== "List" ||
+          target.rule.list?.source !== validation.rule.list?.source ||
+          !target.rule.list?.inCellDropDown ||
+          target.ignoreBlanks !== validation.ignoreBlanks ||
+          !target.errorAlert.showAlert ||
+          target.errorAlert.style !== "Stop")
+      ) {
+        throw new Error("Excel did not apply the requested dropdown settings");
+      }
+      return {
+        workbook: workbook.name,
+        sheet: worksheet.name,
+        sheetId: worksheet.id,
+        address: range.address,
+        type,
+      };
     });
   }
 
@@ -356,10 +436,9 @@ function applyConditionalFormat(
   }
 }
 
-function dataValidationRule(value: Readonly<Record<string, unknown>> | undefined): {
-  readonly rule: Excel.DataValidationRule;
-  readonly ignoreBlanks?: boolean;
-} {
+function dataValidationRule(
+  value: Readonly<Record<string, unknown>> | undefined,
+): ValidationSettings {
   const input = record(value, "data_validation rule");
   const type = exactString(input.type, "data_validation rule.type");
   const ignoreBlanks =

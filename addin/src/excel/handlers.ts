@@ -11,6 +11,7 @@ import {
   type FindType,
   readFindPage,
 } from "./find";
+import type { OfficeDataValidationObjectAdapter } from "./format-validation-object-adapters";
 import {
   type ModifyObjectAction,
   type ModifyObjectInput,
@@ -828,6 +829,60 @@ function optionalBoolean(value: unknown, name: string): boolean | undefined {
     throw notApplied("INVALID_ARGUMENTS", `${name} must be a boolean`);
   }
   return value;
+}
+
+export function createDeleteRowsHandler(adapter: StructureAdapter): CommandHandler {
+  const modifyStructure = createModifyStructureHandler(adapter);
+  return (context) =>
+    modifyStructure({
+      ...context,
+      args: { ...context.args, action: "delete_rows" },
+    });
+}
+
+export function createSetDataValidationHandler(
+  adapter: Pick<OfficeDataValidationObjectAdapter, "setList">,
+): CommandHandler {
+  return async ({ args, operationId }) => {
+    if (!operationId) {
+      throw notApplied("INVALID_ARGUMENTS", "set_data_validation requires an operation id");
+    }
+    const input = {
+      sheet: requiredString(args.sheet, "sheet"),
+      range: requiredString(args.range, "range"),
+      options: args.options,
+      allowBlank: optionalBoolean(args.allow_blank, "allow_blank") ?? true,
+      replace: optionalBoolean(args.replace, "replace") ?? false,
+    };
+    try {
+      const updated = await adapter.setList(input);
+      return {
+        result: validatedWriteResult({
+          success: true,
+          workbook: updated.workbook,
+          sheet: updated.sheet,
+          sheet_id: updated.sheetId,
+          scope: "range",
+          affected_range: updated.address,
+          summary: `Set list validation on '${updated.address}'`,
+          restore_supported: false,
+        }),
+        mutation: {
+          outcome: "applied",
+          recovery: { state: "unavailable", reason: "recovery_not_supported" },
+        },
+      };
+    } catch (error) {
+      if (
+        error instanceof ExcelSheetNotFoundError ||
+        error instanceof ExcelAdapterInputError ||
+        error instanceof ExcelAdapterCapabilityError
+      ) {
+        throw notApplied(error.code, error.message);
+      }
+      throw error;
+    }
+  };
 }
 
 export function createModifyStructureHandler(adapter: StructureAdapter): CommandHandler {

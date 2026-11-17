@@ -384,7 +384,9 @@ export class OfficeNamedRangeObjectAdapter implements ObjectCapabilityAdapter<"n
 }
 
 /** Production registry: only completed object capabilities replace fail-closed entries. */
-export function createOfficeObjectAdapters(): ObjectAdapters {
+export function createOfficeObjectAdapters(): ObjectAdapters & {
+  readonly data_validation: OfficeDataValidationObjectAdapter;
+} {
   return {
     ...createUnavailableObjectAdapters(),
     table: new OfficeTableObjectAdapter(),

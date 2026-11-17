@@ -385,7 +385,7 @@ test("structure adapter preserves native row and column insert/delete directions
   const excel = fakeStructure();
   const adapter = new OfficeStructureAdapter(excel.run);
   assert.equal((await adapter.insertRows({ sheet: "Data", row: 3, count: 2 })).address, "3:4");
-  assert.equal((await adapter.deleteRows({ sheet: "Data", row: 8, count: 1 })).address, "8:8");
+  assert.equal((await adapter.deleteRows({ sheet: "Data", row: 8, count: 2 })).address, "8:9");
   assert.deepEqual(await adapter.insertColumns({ sheet: "Data", column: "b", count: 3 }), {
     workbook: "Book.xlsx",
     sheet: "Data",
@@ -402,7 +402,7 @@ test("structure adapter preserves native row and column insert/delete directions
     excel.state.operations.filter(({ kind }) => kind === "insert" || kind === "delete"),
     [
       { kind: "insert", address: "3:4", direction: "Down" },
-      { kind: "delete", address: "8:8", direction: "Up" },
+      { kind: "delete", address: "8:9", direction: "Up" },
       { kind: "insert", address: "B:D", direction: "Right" },
       { kind: "delete", address: "XFD:XFD", direction: "Left" },
     ],

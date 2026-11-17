@@ -51,6 +51,11 @@ refresh — изменение. Регистрация схем не публи�
   `after` с адресом, размерностью и live computed values, прочитанными из Excel
   отдельным batch после write sync.
 - `modify_sheet`: `name` — целевой/создаваемый лист; для rename — `new_name`.
+- `delete_rows` принимает `sheet`, `row` (с 1) и `count`. Вызов с `force: true`
+  требует `operation_id`. Вызов для предпросмотра выполняется без `operation_id`.
+- `set_data_validation` принимает `sheet`, `range`, `options` и `operation_id`.
+  `allow_blank` по умолчанию `true`. Для замены правила в любой части указанного
+  диапазона требуется `replace: true`.
 - `modify_structure`: строковые операции используют `row` (с 1) и `count`,
   столбцовые — `column` (буквы) и `count`; размеры — `height`/`width`.
   Для autofit, merge/unmerge и freeze используется `range`; для unfreeze

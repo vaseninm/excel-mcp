@@ -145,7 +145,7 @@ func ValidateRangePage(raw []byte) error { return Validate("range_page", raw) }
 // ValidateFindPage validates a bounded find result.
 func ValidateFindPage(raw []byte) error { return Validate("find_page", raw) }
 
-// ToolDefinitions returns the 16 public MCP tool definitions in lexical order.
+// ToolDefinitions returns the canonical MCP tool definitions in lexical order.
 // Each returned schema is self-contained: it is the canonical tool_* object
 // plus the transitively referenced canonical $defs entries.
 func ToolDefinitions() ([]ToolDefinition, error) {

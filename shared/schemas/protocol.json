@@ -639,7 +639,7 @@
         "session": { "$ref": "#/$defs/identifier" },
         "nonce": { "$ref": "#/$defs/identifier" },
         "delivery_id": { "$ref": "#/$defs/identifier" },
-        "operation_id": { "$ref": "#/$defs/identifier" },
+        "operation_id": { "$ref": "#/$defs/identifier", "description": "Supply only when executing with force: true." },
         "connection_id": { "$ref": "#/$defs/identifier" },
         "restore_token": { "$ref": "#/$defs/token" }
       },
@@ -1431,6 +1431,47 @@
         "operation_id"
       ],
       "description": "Native Excel range copy with relative references."
+    },
+    "tool_delete_rows": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Delete contiguous whole worksheet rows and shift the remaining rows up using Excel. Omit force for a non-mutating preview. Execution requires force: true and a unique operation_id. MCP restore is unavailable.",
+      "properties": {
+        "session": { "$ref": "#/$defs/identifier" },
+        "operation_id": { "$ref": "#/$defs/identifier" },
+        "sheet": { "type": "string", "minLength": 1 },
+        "row": { "type": "integer", "minimum": 1, "maximum": 1048576, "description": "First row to delete, numbered from 1." },
+        "count": { "type": "integer", "minimum": 1, "maximum": 1048576 },
+        "force": { "type": "boolean", "default": false }
+      },
+      "required": ["sheet", "row", "count"],
+      "if": {
+        "properties": { "force": { "const": true } },
+        "required": ["force"]
+      },
+      "then": { "required": ["operation_id"] },
+      "else": { "not": { "required": ["operation_id"] } }
+    },
+    "tool_set_data_validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Set a native Excel dropdown on a contiguous A1 range without changing existing values or formulas. Pass replace: true to overwrite existing validation on any cell in the range.",
+      "properties": {
+        "session": { "$ref": "#/$defs/identifier" },
+        "operation_id": { "$ref": "#/$defs/identifier" },
+        "sheet": { "type": "string", "minLength": 1 },
+        "range": { "$ref": "#/$defs/range" },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "description": "Literal choices in dropdown order. No commas or line breaks. The joined list is limited to 255 characters including separators."
+        },
+        "allow_blank": { "type": "boolean", "default": true },
+        "replace": { "type": "boolean", "default": false }
+      },
+      "required": ["operation_id", "sheet", "range", "options"]
     },
     "tool_modify_sheet": {
       "type": "object",
@@ -3209,6 +3250,8 @@
             "get_selection",
             "get_range",
             "set_range",
+            "delete_rows",
+            "set_data_validation",
             "copy_range",
             "modify_sheet",
             "modify_structure",
@@ -3319,6 +3362,36 @@
               "arguments": {
                 "$ref": "#/$defs/tool_set_range"
               }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "delete_rows"
+              }
+            },
+            "required": ["tool"]
+          },
+          "then": {
+            "properties": {
+              "arguments": { "$ref": "#/$defs/tool_delete_rows" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "const": "set_data_validation"
+              }
+            },
+            "required": ["tool"]
+          },
+          "then": {
+            "properties": {
+              "arguments": { "$ref": "#/$defs/tool_set_data_validation" }
             }
           }
         },
@@ -3915,6 +3988,8 @@
             "get_selection",
             "get_range",
             "set_range",
+            "delete_rows",
+            "set_data_validation",
             "copy_range",
             "modify_sheet",
             "modify_structure",

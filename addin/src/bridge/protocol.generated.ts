@@ -395,6 +395,8 @@ export type Command = {
     | "get_selection"
     | "get_range"
     | "set_range"
+    | "delete_rows"
+    | "set_data_validation"
     | "copy_range"
     | "modify_sheet"
     | "modify_structure"
@@ -719,7 +721,10 @@ export interface RecoveryRestoreAuthorization {
   session: Identifier;
   nonce: Identifier;
   delivery_id: Identifier;
-  operation_id: Identifier;
+  /**
+   * Supply only when executing with force: true.
+   */
+  operation_id: string;
   connection_id: Identifier;
   restore_token: Token;
 }
@@ -881,6 +886,44 @@ export interface ToolCopyRange {
   source: Location;
   destination: Location;
   mode?: "all" | "values" | "formulas" | "formats";
+}
+/**
+ * Delete contiguous whole worksheet rows and shift the remaining rows up using Excel. Omit force for a non-mutating preview. Execution requires force: true and a unique operation_id. MCP restore is unavailable.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_delete_rows".
+ */
+export interface ToolDeleteRows {
+  session?: Identifier;
+  operation_id?: Identifier;
+  sheet: string;
+  /**
+   * First row to delete, numbered from 1.
+   */
+  row: number;
+  count: number;
+  force?: boolean;
+}
+/**
+ * Set a native Excel dropdown on a contiguous A1 range without changing existing values or formulas. Pass replace: true to overwrite existing validation on any cell in the range.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "tool_set_data_validation".
+ */
+export interface ToolSetDataValidation {
+  session?: Identifier;
+  operation_id: Identifier;
+  sheet: string;
+  range: Range;
+  /**
+   * Literal choices in dropdown order. No commas or line breaks. The joined list is limited to 255 characters including separators.
+   *
+   * @minItems 1
+   * @maxItems 128
+   */
+  options: [string, ...string[]];
+  allow_blank?: boolean;
+  replace?: boolean;
 }
 /**
  * Type-specific settings validated by the capability adapter. Conditional format MVP accepts {type:'custom',formula} or {type:'cell_value',operator,formula1,formula2?}. Data validation MVP accepts list {type:'list',source,in_cell_dropdown?,ignore_blanks?}, custom {type:'custom',formula,ignore_blanks?}, or numeric/text-length {type:'whole_number'|'decimal'|'text_length',operator,formula1,formula2?,ignore_blanks?}. No callbacks or host objects.

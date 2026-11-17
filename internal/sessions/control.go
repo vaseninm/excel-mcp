@@ -101,6 +101,9 @@ func (backend ControlBackend) SubmitCommand(ctx context.Context, submission rela
 	if submission.Correlation.OperationID != "" {
 		kind = relay.KindMutation
 		recovery = operations.UnavailableRecovery(operations.RecoveryReasonSnapshotNotRegistered)
+		if submission.Tool == "delete_rows" || submission.Tool == "set_data_validation" {
+			recovery = operations.UnavailableRecovery(operations.RecoveryReasonNotSupported)
+		}
 	}
 	confirmedOfficeJs, err := confirmedOfficeJsArguments(submission)
 	if err != nil {

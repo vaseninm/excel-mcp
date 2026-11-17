@@ -30,6 +30,14 @@ Excel updates formula references on insert, restores them on the matching delete
 and returns explicit `SHEET_NOT_FOUND` and `RANGE_INVALID` errors. Always run it
 in a new disposable workbook with no important data.
 
+For the public deletion and dropdown tools, build the regular CLI and taskpane,
+pair the taskpane in a new disposable workbook and set the environment above.
+Use `EXCEL_LIVE_MCP_E2E_BINARY=/absolute/path/to/excel-live-mcp` and run
+`go test -tags excelintegration ./tests/e2e -run TestPublicRowDeleteAndListValidation -v`.
+This test uses the CLI's actual stdio `tools/list`. It checks preview, deletion
+of two whole rows, formula references, replay with the same operation id,
+and list creation and replacement with values and formulas preserved.
+
 The delete-recovery probe independently exercises sheet, row, and column deletion.
 For each kind it verifies the fail-closed preview, performs the natural inverse
 (recreate the sheet or insert the deleted axis), restores the deleted value, and
