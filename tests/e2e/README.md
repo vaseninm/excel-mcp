@@ -38,6 +38,11 @@ This test uses the CLI's actual stdio `tools/list`. It checks preview, deletion
 of two whole rows, formula references, replay with the same operation id,
 and list creation and replacement with values and formulas preserved.
 
+The public-tool test passed on 2026-11-18 in a new blank Book3 using Excel
+16.115 on macOS 26.5.2. It verified replacement of D13:D14 after creating a list
+on D12:D13. The native dropdown in D13 showed the replacement choices
+`Командный` and `Прочий`, and its formula remained `="Общий"`.
+
 The delete-recovery probe independently exercises sheet, row, and column deletion.
 For each kind it verifies the fail-closed preview, performs the natural inverse
 (recreate the sheet or insert the deleted axis), restores the deleted value, and

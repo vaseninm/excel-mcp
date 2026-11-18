@@ -106,6 +106,9 @@ function fakeExcel() {
         return state.validations.get(address)?.rule;
       },
       set rule(value) {
+        if (["MixedCriteria", "Inconsistent"].includes(state.validations.get(address)?.type)) {
+          throw new Error("Excel requires mixed validation to be cleared before replacement");
+        }
         const key = Object.keys(value)[0];
         const types = {
           list: "List",
@@ -319,13 +322,50 @@ test("list validation requires explicit replacement for a partly validated range
   excel.state.validations.set(address, previous);
   await assert.rejects(() => adapter.setList(input), { code: "INVALID_ARGUMENTS" });
   assert.equal(excel.state.validations.get(address), previous);
+  assert.equal(
+    excel.state.operations.some(({ kind }) => kind === "clear-validation"),
+    false,
+  );
+  excel.state.operations.length = 0;
+  const syncsBeforeReplace = excel.state.syncs;
   await adapter.setList({ ...input, replace: true });
+  assert.deepEqual(
+    excel.state.operations.filter(({ kind }) =>
+      ["clear-validation", "set-validation"].includes(kind),
+    ),
+    [
+      { kind: "clear-validation", address },
+      {
+        kind: "set-validation",
+        address,
+        rule: { list: { source: "Общий,Командный", inCellDropDown: true } },
+      },
+    ],
+  );
+  assert.equal(excel.state.syncs - syncsBeforeReplace, 3);
   assert.deepEqual(excel.state.validations.get(address), {
     type: "List",
     rule: { list: { source: "Общий,Командный", inCellDropDown: true } },
     ignoreBlanks: false,
     errorAlert: { showAlert: true, style: "Stop", title: "", message: "" },
   });
+});
+
+test("list replacement clears inconsistent rules only on the requested range", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeDataValidationObjectAdapter(excel.run, () => true);
+  const untouched = { type: "List", rule: { list: { source: "Outside" } } };
+  excel.state.validations.set("Data!B1:B3", { type: "Inconsistent" });
+  excel.state.validations.set("Data!A1:A3", untouched);
+  await adapter.setList({
+    sheet: "Data",
+    range: "B1:B3",
+    options: ["Общий", "Командный"],
+    allowBlank: true,
+    replace: true,
+  });
+  assert.equal(excel.state.validations.get("Data!A1:A3"), untouched);
+  assert.equal(excel.state.validations.get("Data!B1:B3").type, "List");
 });
 
 test("list validation rejects sources that Excel could misinterpret before Excel.run", async () => {

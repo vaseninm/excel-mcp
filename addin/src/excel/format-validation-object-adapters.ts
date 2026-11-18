@@ -282,6 +282,11 @@ export class OfficeDataValidationObjectAdapter
       if (action === "update" && current === "None") {
         throw new ExcelObjectNotFoundError("data validation", range.address);
       }
+      if (action === "replace") {
+        // Excel rejects assigning a rule across cells with mixed validation.
+        // Queue the range-local clear and replacement in the same write batch.
+        target.clear();
+      }
       target.rule = validation.rule;
       if (validation.ignoreBlanks !== undefined) {
         target.ignoreBlanks = validation.ignoreBlanks;
