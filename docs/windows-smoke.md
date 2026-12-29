@@ -1,5 +1,7 @@
 # Windows smoke test (требуется Windows test host)
 
+Ручной путь без установщика. Проверка установщика и мастера описана в [windows-setup.md](windows-setup.md).
+
 Это процедура будущей проверки, а не свидетельство её прохождения. Cross-build `windows/amd64` выполнен на Mac; реальная Windows-среда, Excel, WebView, TLS trust и filesystem ACL ещё не проверены. Работайте только с временной тестовой книгой без пользовательских данных.
 
 ## Подготовка

@@ -1,8 +1,10 @@
 # Restricted Office.js interpreter
 
 `execute_officejs` is a compatibility escape hatch for operations that do not yet
-have a structured tool. It is not a general JavaScript runtime and must remain
-unpublished until the Mac integration gate in OpenSpec task 12.11 passes.
+have a structured tool. It is not a general JavaScript runtime. The Mac
+integration gate in OpenSpec task 12.11 passed on 2026-09-26, but the handler
+remains unpublished in the production MCP tool list pending an explicit owner
+decision and the remaining release gates.
 
 ## Execution boundary
 
@@ -61,6 +63,10 @@ the mutation blindly.
 ## Publication gate
 
 Unit and adversarial tests cover syntax, host isolation, budgets, stop-before-sync,
-deadline-during-sync, and queue retention. Before registering the handler in the
-production taskpane, run the opt-in Mac integration scenario in a disposable
-workbook and record the Excel and Office.js versions together with the result.
+deadline-during-sync, and queue retention. The opt-in Mac scenarios have also
+passed in separate disposable workbooks: pending commands were not synchronized
+after interpreter failure; a test-only delayed final sync crossed its deadline,
+returned an unknown mutation outcome while the native write was visible; and a
+second, independent MCP client waited for the first command to settle. The
+test-only delay and shortened deadline are not present in production builds.
+Passing this gate does not authorize publication of the handler.

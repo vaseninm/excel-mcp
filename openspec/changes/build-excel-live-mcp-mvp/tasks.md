@@ -98,7 +98,8 @@
 - [x] 9.3 Реализовать insert/delete/hide/unhide rows и columns через native Excel structural operations.
 - [x] 9.4 Реализовать set row height, set column width и autofit rows/columns.
 - [x] 9.5 Реализовать freeze/unfreeze panes и merge/unmerge.
-- [ ] 9.6 Добавить Mac integration tests обновления formula references при insert/delete и явных `SHEET_NOT_FOUND`/`RANGE_INVALID` errors.
+- [x] 9.6 Добавить Mac integration tests обновления formula references при insert/delete и явных `SHEET_NOT_FOUND`/`RANGE_INVALID` errors.
+- [x] 9.7 По согласованию владельца от 2026-11-05 опубликовать готовый `modify_sheet` целиком в обычном и managed MCP, синхронизировать setup probe, проверить stdio discovery/routing/validation и существующие sheet adapters, обновить документацию и собрать локальные Mac-приложения.
 
 ## 10. Safety и rollback
 
@@ -107,11 +108,11 @@
 - [x] 10.3 Расширить инертный snapshot раннего slice на полное поддерживаемое formatting и размеры строк/колонок без copy-all формул в A1.
 - [x] 10.4 Расширить `restore_operation` на полный `set_range` footprint, восстанавливая только затронутые свойства и удаляя snapshot после проверки успешного restore.
 - [x] 10.5 Добавить cleanup/recovery правила для orphaned/expired snapshot sheets без автоматического удаления потенциально нужных данных.
-- [ ] 10.6 По отдельности доказать Mac integration tests для rollback delete sheet/rows/columns и включать `restore_supported: true` только для прошедших operation kinds.
+- [x] 10.6 По отдельности проверить Mac integration probes для delete sheet/rows/columns; доказать, что обратное создание/вставка не устраняет внешние `#REF!`, и оставить `restore_supported: false` для всех трёх operation kinds в MVP.
 - [x] 10.7 Проверить, что каждый preview/write response содержит affected scope, summary и честный restore capability/token contract.
 - [x] 10.8 Реализовать snapshot validation до write, прерывание при сбое снимка, detection неподдерживаемых spill/array/merged/value states и подтверждение записи без rollback.
 - [x] 10.9 Реализовать канонический footprint comparison: formula strings/typed constants без computed values, только затронутый formatting, свойства целых строк/колонок при sizing/autofit, sheet identity/geometry continuity; сохранять snapshot при конфликте.
-- [ ] 10.10 Проверить Mac rollback B10 с `=A1`, относительных/абсолютных/смешанных/межлистовых формул, пустых ячеек, literal `=text`, размеров строк/колонок, snapshot failure и конфликтующего restore.
+- [x] 10.10 Проверить Mac rollback B10 с `=A1`, относительных/абсолютных/смешанных/межлистовых формул, пустых ячеек, literal `=text`, размеров строк/колонок, snapshot failure и конфликтующего restore.
 - [x] 10.11 Проверить отсутствие ложного конфликта при пересчете формулы/смене selection/правке цвета вне footprint и реальный конфликт при поздней смене ширины столбца вне исходного прямоугольника.
 - [x] 10.12 Проверить recovery после каждого partial-failure checkpoint, token в error/status, pending/blocked baseline, запрет позднего переснятия baseline после следующей mutation и сохранение snapshot при неудаче самого restore.
 
@@ -122,7 +123,7 @@
 - [x] 11.3 Реализовать conditional-format и data-validation create/update/delete paths в пределах доступных Office.js APIs.
 - [x] 11.4 Реализовать chart list/create/delete и update source/type/title/position/size без создания дубликатов.
 - [x] 11.5 Реализовать PivotTable capability probe и поддерживаемые list/create/inspect/refresh/modify-source paths с `API_NOT_SUPPORTED` fallback.
-- [ ] 11.6 Составить и проверить на Excel for Mac capability matrix для всех object actions.
+- [ ] 11.6 Проверить на Excel for Mac capability matrix по всем публичным object actions и поддерживаемым вариантам полей, включая preview/`restore_supported` для delete и отсутствие mutation на `API_NOT_SUPPORTED`/`INVALID_ARGUMENTS`.
 
 ## 12. Ограниченный Office.js escape hatch
 
@@ -136,15 +137,21 @@
 - [x] 12.8 Проверить удаление листа без force, force без token, подмену кода/книги, истекший/reused token, однократное подтвержденное исполнение и сохранение sandbox checks после подтверждения.
 - [x] 12.9 Реализовать source/AST/depth/steps/iterations/calls/cells/local-data/result budgets и 10-секундный deadline; проверки до allocations/host calls и после await, bounded yielding и запрет отключения budgets аргументами.
 - [x] 12.10 Проверить unsupported loops/functions/regex, глубокий AST, computed constructor через alias/returned object, превышение памяти/шага/host call, oversized result и запрет late continuation после deadline.
-- [ ] 12.11 Проверить остановку до sync без скрытой отправки pending commands, deadline во время sync с честным unknown outcome и удержанием workbook queue; подтвердить Mac integration и документировать границы интерпретатора до публикации.
+- [x] 12.11 Проверить остановку до sync без скрытой отправки pending commands, deadline во время sync с честным unknown outcome и удержанием workbook queue; подтвердить Mac integration и документировать границы интерпретатора до публикации.
 
 ## 13. Сквозная проверка и cross-platform поставка MVP
 
 - [x] 13.1 Выполнить полный Go и TypeScript unit/contract test suites, `go test -race`, lint, typecheck, build и strict OpenSpec validation.
-- [ ] 13.2 Выполнить Mac integration suite в чистой temporary workbook и зафиксировать Excel/Office.js versions и capability matrix.
+- [ ] 13.2 Выполнить Mac integration suite в отдельных чистых temporary workbooks и зафиксировать точный Excel build, Office.js CDN URL/время проверки, результаты `ExcelApi` requirement-set probes и capability matrix; не выдавать версию Office host за отдельную версию обновляемой Office.js-библиотеки.
 - [ ] 13.3 Пройти все 20 acceptance steps из ТЗ через реальный MCP client, две одновременно открытые книги и визуальную проверку Excel.
 - [x] 13.4 Настроить reproducible cross-build минимум для `darwin/arm64`, `darwin/amd64` и `windows/amd64` с embedded Add-in assets.
-- [ ] 13.5 Проверить `doctor` и запуск binary на macOS; подготовить Windows smoke-test procedure до появления Windows test host.
+- [x] 13.5 Проверить `doctor` и запуск binary на macOS; подготовить Windows smoke-test procedure до появления Windows test host.
 - [x] 13.6 Добавить README с установкой, certificate/sideload, pairing, `serve`/`mcp`, подключением Codex и troubleshooting.
 - [x] 13.7 Добавить MODEL/DECISIONS/CHANGELOG conventions для проектов пользователей без автоматического логирования мелких правок.
 - [ ] 13.8 Подготовить лицензирование/attribution, разрешение автора, release artifacts и финальный handoff report с известными platform limitations.
+
+## 14. Согласованное исправление редактирования свода и доставки результатов
+
+- [x] 14.1 Различить mixed spill/array и недоступные признаки, ограничить форматные snapshots изменяемыми свойствами, сохранить preview/force без отката и добавить диагностику B5 и регрессии snapshot/baseline/outcome.
+- [x] 14.2 Исправить AUD-04: повторять доставку готовых terminal results с ограниченным backoff при живом SSE, без повторного исполнения, с защитой от одновременной отправки, stop и смены session.
+- [x] 14.3 Обновить документацию, выполнить профильные проверки и собрать/проверить локальные Mac-архивы. Живая проверка пользовательского свода отдельно, без автоматических изменений его книги.

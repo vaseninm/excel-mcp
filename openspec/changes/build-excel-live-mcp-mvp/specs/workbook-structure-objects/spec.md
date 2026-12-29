@@ -7,6 +7,12 @@
 ### Requirement: Управление листами
 Инструмент `modify_sheet` SHALL поддерживать операции create, rename, delete, activate, hide и unhide над явно указанным листом.
 
+Инструмент SHALL публиковаться через `tools/list` обычного и managed MCP CLI. Исполняющие действия SHALL требовать `operation_id` и использовать явную либо выбранную только этим MCP-соединением workbook session. Удаление без `force: true` SHALL возвращать предпросмотр с `restore_supported: false` без изменения книги.
+
+#### Scenario: Создание листа через опубликованный MCP
+- **WHEN** клиент обнаруживает `modify_sheet` через `tools/list`, выбирает книгу и вызывает create с уникальным именем и `operation_id`
+- **THEN** команда проходит schema validation и направляется в выбранную книгу через существующий Add-in handler
+
 #### Scenario: Создание и активация листа
 - **WHEN** клиент создает лист с уникальным именем и `activate: true`
 - **THEN** лист появляется в текущей workbook и становится активным

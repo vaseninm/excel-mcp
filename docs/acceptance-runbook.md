@@ -1,6 +1,6 @@
 # Mac MVP acceptance runbook
 
-Этот протокол соответствует 20 пунктам [исходного ТЗ](../excel-live-mcp-tz.md) и **не является отметкой о прохождении**. Тестировать только две новые disposable workbook без пользовательских данных. Фиксировать версию macOS, Excel, Office.js, commit, SHA-256 бинарника, сертификат/origin и точные session ids (не pairing secret). Два окна Excel и действия глазами подтверждаются отдельно от MCP result.
+Этот протокол соответствует 20 пунктам [исходного ТЗ](../excel-live-mcp-tz.md) и **не является отметкой о прохождении**. Тестировать только две новые disposable workbook без пользовательских данных. Фиксировать версию macOS, точный Excel build, Office.js CDN URL и время проверки, результаты `ExcelApi` requirement-set probes, commit, SHA-256 бинарника, сертификат/origin и точные session ids (не pairing secret). Значение `_host_Info` — версия Office host, не отдельная версия обновляемой библиотеки Office.js. Два окна Excel и действия глазами подтверждаются отдельно от MCP result.
 
 | № | Действие и наблюдаемое условие | Статус/gate |
 | --- | --- | --- |
