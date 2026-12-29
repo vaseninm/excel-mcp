@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"os"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -94,6 +95,18 @@ func TestObjectCapabilityMatrix(t *testing.T) {
 			"name": tableName, "source_range": "A200:B205", "has_headers": true,
 		})
 		assertObjectField(t, updated, "range", sheet+"!A200:B205")
+		withoutHeaders := callObject(t, client, map[string]any{
+			"session": session, "operation_id": nextOperation("table-no-headers"),
+			"object_type": "table", "action": "update", "sheet": sheet,
+			"name": tableName, "has_headers": false,
+		})
+		assertObjectField(t, withoutHeaders, "has_headers", false)
+		withHeaders := callObject(t, client, map[string]any{
+			"session": session, "operation_id": nextOperation("table-headers"),
+			"object_type": "table", "action": "update", "sheet": sheet,
+			"name": tableName, "has_headers": true,
+		})
+		assertObjectField(t, withHeaders, "has_headers", true)
 		deleteObject(t, client, session, sheet, "table", tableName, nextOperation)
 		assertListedObject(t, client, session, sheet, "table", tableName, false)
 	})
@@ -116,6 +129,30 @@ func TestObjectCapabilityMatrix(t *testing.T) {
 		})
 		assertObjectField(t, updated, "name", chartName)
 		assertObjectField(t, updated, "title", "Updated chart")
+		beforeRejectedUpdate := callObject(t, client, map[string]any{
+			"session": session, "object_type": "chart", "action": "list", "sheet": sheet,
+		})
+		if code := callToolErrorCode(t, client, "modify_object", map[string]any{
+			"session": session, "operation_id": nextOperation("chart-waterfall"),
+			"object_type": "chart", "action": "update", "sheet": sheet,
+			"name": chartName, "chart_type": "waterfall",
+		}); code != "API_NOT_SUPPORTED" {
+			t.Fatalf("Mac waterfall chart update code = %q, want API_NOT_SUPPORTED", code)
+		}
+		afterRejectedUpdate := callObject(t, client, map[string]any{
+			"session": session, "object_type": "chart", "action": "list", "sheet": sheet,
+		})
+		if !reflect.DeepEqual(afterRejectedUpdate["objects"], beforeRejectedUpdate["objects"]) {
+			t.Fatalf("chart changed after API_NOT_SUPPORTED: before=%#v after=%#v", beforeRejectedUpdate["objects"], afterRejectedUpdate["objects"])
+		}
+		waterfallName := chartName + "Waterfall"
+		waterfall := callObject(t, client, map[string]any{
+			"session": session, "operation_id": nextOperation("chart-waterfall-create"),
+			"object_type": "chart", "action": "create", "sheet": sheet,
+			"name": waterfallName, "source_range": "D200:E205", "chart_type": "waterfall",
+		})
+		assertObjectField(t, waterfall, "chart_type", "Waterfall")
+		deleteObject(t, client, session, sheet, "chart", waterfallName, nextOperation)
 		deleteObject(t, client, session, sheet, "chart", chartName, nextOperation)
 		assertListedObject(t, client, session, sheet, "chart", chartName, false)
 	})
@@ -128,22 +165,47 @@ func TestObjectCapabilityMatrix(t *testing.T) {
 		})
 		assertObjectField(t, created, "affected_object", pivotName)
 		assertListedObject(t, client, session, sheet, "pivot_table", pivotName, true)
+		listed := callObject(t, client, map[string]any{
+			"session": session, "object_type": "pivot_table", "action": "list", "sheet": sheet,
+		})
+		sourceMetadataSupported := assertPivotCapabilities(t, listed)
 
 		inspected := callObject(t, client, map[string]any{
 			"session": session, "object_type": "pivot_table", "action": "inspect",
 			"sheet": sheet, "name": pivotName,
 		})
 		assertObjectField(t, inspected, "name", pivotName)
-		callObject(t, client, map[string]any{
+		if got := assertPivotCapabilities(t, inspected); got != sourceMetadataSupported {
+			t.Fatalf("pivot source metadata capability changed between list and inspect: %t -> %t", sourceMetadataSupported, got)
+		}
+		source, ok := inspected["source"].(map[string]any)
+		if !ok {
+			t.Fatalf("pivot inspect did not report source availability: %#v", inspected)
+		}
+		if available, ok := source["available"].(bool); !ok || available != sourceMetadataSupported || (available && source["reference"] == "") || (!available && source["reason"] == "") {
+			t.Fatalf("pivot source metadata is incomplete: %#v", source)
+		}
+		refreshed := callObject(t, client, map[string]any{
 			"session": session, "operation_id": nextOperation("pivot-refresh"),
 			"object_type": "pivot_table", "action": "refresh", "sheet": sheet, "name": pivotName,
 		})
+		assertObjectField(t, refreshed, "refreshed", true)
 		if code := callToolErrorCode(t, client, "modify_object", map[string]any{
 			"session": session, "operation_id": nextOperation("pivot-source"),
 			"object_type": "pivot_table", "action": "update", "sheet": sheet,
 			"name": pivotName, "source_range": "H200:J204",
 		}); code != "API_NOT_SUPPORTED" {
 			t.Fatalf("pivot source update code = %q, want API_NOT_SUPPORTED", code)
+		}
+		afterRejectedUpdate := callObject(t, client, map[string]any{
+			"session": session, "object_type": "pivot_table", "action": "inspect",
+			"sheet": sheet, "name": pivotName,
+		})
+		for _, field := range []string{"id", "name", "range"} {
+			assertObjectField(t, afterRejectedUpdate, field, inspected[field])
+		}
+		if !reflect.DeepEqual(afterRejectedUpdate["source"], inspected["source"]) {
+			t.Fatalf("pivot source changed after API_NOT_SUPPORTED: before=%#v after=%#v", inspected["source"], afterRejectedUpdate["source"])
 		}
 		deleteObject(t, client, session, sheet, "pivot_table", pivotName, nextOperation)
 		assertListedObject(t, client, session, sheet, "pivot_table", pivotName, false)
@@ -166,6 +228,21 @@ func TestObjectCapabilityMatrix(t *testing.T) {
 		assertObjectField(t, updated, "range", sheet+"!T201:T205")
 		deleteObject(t, client, session, sheet, "named_range", namedRangeName, nextOperation)
 		assertListedObject(t, client, session, sheet, "named_range", namedRangeName, false)
+
+		formulaName := "McpFormula" + suffix
+		formulaCreated := callObject(t, client, map[string]any{
+			"session": session, "operation_id": nextOperation("formula-name-create"),
+			"object_type": "named_range", "action": "create", "sheet": sheet,
+			"name": formulaName, "formula": "=T200:T204",
+		})
+		assertObjectField(t, formulaCreated, "range", sheet+"!T200:T204")
+		formulaUpdated := callObject(t, client, map[string]any{
+			"session": session, "operation_id": nextOperation("formula-name-update"),
+			"object_type": "named_range", "action": "update", "sheet": sheet,
+			"name": formulaName, "formula": "=T201:T205",
+		})
+		assertObjectField(t, formulaUpdated, "range", sheet+"!T201:T205")
+		deleteObject(t, client, session, sheet, "named_range", formulaName, nextOperation)
 	})
 
 	t.Run("conditional_format", func(t *testing.T) {
@@ -191,6 +268,25 @@ func TestObjectCapabilityMatrix(t *testing.T) {
 		})
 		assertObjectField(t, updated, "range", sheet+"!W200:W205")
 		deleteObject(t, client, session, sheet, "conditional_format", formatID, nextOperation)
+
+		cellValueCreated := callObject(t, client, map[string]any{
+			"session": session, "operation_id": nextOperation("cell-value-format-create"),
+			"object_type": "conditional_format", "action": "create", "sheet": sheet,
+			"range":  "Y200:Y205",
+			"rule":   map[string]any{"type": "cell_value", "operator": "Between", "formula1": 10, "formula2": 30},
+			"format": map[string]any{"fill": "#D9EAD3", "font": map[string]any{"color": "#0000FF", "underline": "single"}, "number_format": "0.00"},
+		})
+		cellValueID := requiredObjectString(t, cellValueCreated, "affected_object")
+		assertObjectField(t, cellValueCreated, "type", "CellValue")
+		cellValueUpdated := callObject(t, client, map[string]any{
+			"session": session, "operation_id": nextOperation("cell-value-format-update"),
+			"object_type": "conditional_format", "action": "update", "sheet": sheet,
+			"name":   cellValueID,
+			"rule":   map[string]any{"type": "cell_value", "operator": "GreaterThan", "formula1": 20},
+			"format": map[string]any{"font": map[string]any{"underline": "double"}},
+		})
+		assertObjectField(t, cellValueUpdated, "type", "CellValue")
+		deleteObject(t, client, session, sheet, "conditional_format", cellValueID, nextOperation)
 	})
 
 	t.Run("data_validation", func(t *testing.T) {
@@ -208,6 +304,7 @@ func TestObjectCapabilityMatrix(t *testing.T) {
 			},
 		})
 		validationRange := requiredObjectString(t, created, "affected_object")
+		assertObjectField(t, created, "type", "List")
 		updated := callObject(t, client, map[string]any{
 			"session": session, "operation_id": nextOperation("validation-update"),
 			"object_type": "data_validation", "action": "update", "sheet": sheet,
@@ -217,7 +314,52 @@ func TestObjectCapabilityMatrix(t *testing.T) {
 			},
 		})
 		assertObjectField(t, updated, "range", sheet+"!X200:X205")
+		assertObjectField(t, updated, "type", "WholeNumber")
+		if code := callToolErrorCode(t, client, "modify_object", map[string]any{
+			"session": session, "operation_id": nextOperation("validation-move-rejected"),
+			"object_type": "data_validation", "action": "update", "sheet": sheet,
+			"name": validationRange, "range": "AC200:AC205",
+			"rule": map[string]any{"type": "whole_number", "operator": "Between", "formula1": 1, "formula2": 10},
+		}); code != "INVALID_ARGUMENTS" {
+			t.Fatalf("data validation move code = %q, want INVALID_ARGUMENTS", code)
+		}
+		if code := callToolErrorCode(t, client, "modify_object", map[string]any{
+			"session": session, "operation_id": nextOperation("validation-move-target-check"),
+			"object_type": "data_validation", "action": "update", "sheet": sheet,
+			"name": "AC200:AC205",
+			"rule": map[string]any{"type": "whole_number", "operator": "Between", "formula1": 1, "formula2": 10},
+		}); code != "OBJECT_NOT_FOUND" {
+			t.Fatalf("data validation move target code = %q, want OBJECT_NOT_FOUND", code)
+		}
+		stillPresent := callObject(t, client, map[string]any{
+			"session": session, "operation_id": nextOperation("validation-after-rejected-move"),
+			"object_type": "data_validation", "action": "update", "sheet": sheet,
+			"name": validationRange,
+			"rule": map[string]any{"type": "whole_number", "operator": "Between", "formula1": 1, "formula2": 10},
+		})
+		assertObjectField(t, stillPresent, "range", sheet+"!X200:X205")
 		deleteObject(t, client, session, sheet, "data_validation", validationRange, nextOperation)
+
+		variants := []struct {
+			name, address, nativeType string
+			rule                      map[string]any
+		}{
+			{"custom", "Z200:Z205", "Custom", map[string]any{"type": "custom", "formula": "=Z200>0", "ignore_blanks": true}},
+			{"decimal", "AA200:AA205", "Decimal", map[string]any{"type": "decimal", "operator": "Between", "formula1": 1.5, "formula2": 9.5}},
+			{"text_length", "AB200:AB205", "TextLength", map[string]any{"type": "text_length", "operator": "LessThanOrEqualTo", "formula1": 12}},
+		}
+		for _, variant := range variants {
+			t.Run(variant.name, func(t *testing.T) {
+				created := callObject(t, client, map[string]any{
+					"session": session, "operation_id": nextOperation("validation-" + variant.name),
+					"object_type": "data_validation", "action": "create", "sheet": sheet,
+					"range": variant.address, "rule": variant.rule,
+				})
+				assertObjectField(t, created, "range", sheet+"!"+variant.address)
+				assertObjectField(t, created, "type", variant.nativeType)
+				deleteObject(t, client, session, sheet, "data_validation", requiredObjectString(t, created, "affected_object"), nextOperation)
+			})
+		}
 	})
 }
 
@@ -320,11 +462,39 @@ func deleteObject(
 	if confirmed, _ := preview["requires_confirmation"].(bool); !confirmed {
 		t.Fatalf("%s delete preview did not require confirmation: %#v", objectType, preview)
 	}
+	assertObjectField(t, preview, "restore_supported", false)
+	assertObjectField(t, preview, "scope", "object")
+	assertObjectField(t, preview, "affected_object", name)
+	if objectType == "table" || objectType == "chart" || objectType == "pivot_table" || objectType == "named_range" {
+		assertListedObject(t, client, session, sheet, objectType, name, true)
+	}
 	deleted := callObject(t, client, map[string]any{
 		"session": session, "operation_id": nextOperation(objectType + "-delete"),
 		"object_type": objectType, "action": "delete", "sheet": sheet, "name": name, "force": true,
 	})
 	assertObjectField(t, deleted, "affected_object", name)
+	assertObjectField(t, deleted, "restore_supported", false)
+}
+
+func assertPivotCapabilities(t *testing.T, result map[string]any) bool {
+	t.Helper()
+	capabilities, ok := result["capabilities"].(map[string]any)
+	if !ok {
+		t.Fatalf("pivot capabilities missing: %#v", result)
+	}
+	for field, want := range map[string]bool{
+		"list": true, "create": true, "inspect": true, "refresh": true,
+		"delete": true, "modify_source": false,
+	} {
+		if got, ok := capabilities[field].(bool); !ok || got != want {
+			t.Fatalf("pivot capability %s = %#v, want %t", field, capabilities[field], want)
+		}
+	}
+	sourceMetadata, ok := capabilities["source_metadata"].(bool)
+	if !ok {
+		t.Fatalf("pivot source_metadata capability is not boolean: %#v", capabilities)
+	}
+	return sourceMetadata
 }
 
 func assertObjectField(t *testing.T, result map[string]any, field string, want any) {

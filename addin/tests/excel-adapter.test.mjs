@@ -11,8 +11,12 @@ const {
   parseCellAddress,
   parseRangeAddress,
 } = await loadBridgeModule("src/excel/a1.ts");
-const { ExcelAdapterCapabilityError, ExcelAdapterInputError, OfficeWorkbookAdapter } =
-  await loadBridgeModule("src/excel/office-workbook-adapter.ts");
+const {
+  ExcelAdapterCapabilityError,
+  ExcelAdapterInputError,
+  OfficeWorkbookAdapter,
+  validateSetRangeInput,
+} = await loadBridgeModule("src/excel/office-workbook-adapter.ts");
 
 test("A1 helpers accept absolute markers and canonicalize reversed rectangles", () => {
   assert.deepEqual(parseCellAddress("$xFd$1048576"), {
@@ -356,6 +360,60 @@ test("setRange returns Excel-computed values from a separate after-read", async 
   assert.equal(excel.state.syncs, 2, "the second batch reads the post-write Excel value");
 });
 
+test("setRange resolves a prepared recovery target by worksheet id instead of a reused name", async () => {
+  const excel = fakeExcel();
+  excel.state.afterValues = [[99]];
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  const result = await adapter.setRange(
+    { sheet: "Data", range: "A1", values: [[99]] },
+    { sheetId: "sheet-original", address: "A1" },
+  );
+
+  assert.deepEqual(excel.state.sheets, ["sheet-original"]);
+  assert.equal(result.sheetId, "sheet-data");
+  assert.deepEqual(excel.state.operations, [{ kind: "values", value: [[99]] }]);
+});
+
+test("setRange never falls back to a worksheet name when the prepared id is missing", async () => {
+  const requested = [];
+  const adapter = new OfficeWorkbookAdapter(async (batch) =>
+    batch({
+      workbook: {
+        worksheets: {
+          getItem(key) {
+            requested.push(key);
+            throw Object.assign(new Error("worksheet missing"), { code: "ItemNotFound" });
+          },
+        },
+      },
+    }),
+  );
+
+  await assert.rejects(
+    () =>
+      adapter.setRange(
+        { sheet: "Data", range: "A1", values: [[99]] },
+        { sheetId: "sheet-deleted", address: "A1" },
+      ),
+    /worksheet missing/,
+  );
+  assert.deepEqual(requested, ["sheet-deleted"]);
+});
+
+test("setRange rejects a prepared target with different geometry before Excel.run", async () => {
+  const excel = fakeExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  await assert.rejects(
+    () =>
+      adapter.setRange(
+        { sheet: "Data", range: "A1", values: [[99]] },
+        { sheetId: "sheet-original", address: "B2" },
+      ),
+    /prepared set_range target address/,
+  );
+  assert.equal(excel.state.runs, 0);
+});
+
 test("setRange rejects a malformed after-read instead of returning unverifiable success", async () => {
   const excel = fakeExcel();
   excel.state.afterValues = [[45]];
@@ -371,6 +429,58 @@ test("setRange rejects a malformed after-read instead of returning unverifiable 
   );
   assert.deepEqual(excel.state.operations, [{ kind: "values", value: [[1, 2]] }]);
   assert.equal(excel.state.syncs, 2);
+});
+
+test("setRange rejects an after-read of different cells or non-scalar values", async () => {
+  for (const [property, value, message] of [
+    ["address", "Data!A1:B2", /after-read range/],
+    ["rowCount", 2, /after-read range/],
+    ["values", [[{ basicType: "Error" }]], /non-scalar set_range/],
+  ]) {
+    const excel = fakeExcel();
+    const run = (batch) =>
+      excel.run((context) => {
+        const { getItem } = context.workbook.worksheets;
+        context.workbook.worksheets.getItem = (name) => {
+          const sheet = getItem(name);
+          const { getRange } = sheet;
+          sheet.getRange = (address) =>
+            new Proxy(getRange(address), {
+              get: (range, key) => (key === property ? value : Reflect.get(range, key)),
+              set: (range, key, next) => Reflect.set(range, key, next),
+            });
+          return sheet;
+        };
+        return batch(context);
+      });
+    await assert.rejects(
+      () => new OfficeWorkbookAdapter(run).setRange({ sheet: "Data", range: "A1", values: [[1]] }),
+      message,
+    );
+  }
+});
+
+test("setRange writes formulas for every cell in one call even when values are supplied", async () => {
+  const excel = fakeExcel();
+  await new OfficeWorkbookAdapter(excel.run).setRange({
+    sheet: "Data",
+    range: "A1:B2",
+    values: [
+      [1, 2],
+      [3, 4],
+    ],
+    formulas: [
+      ["=C1", "=D1"],
+      ["=C2", "=D2"],
+    ],
+  });
+  assert.deepEqual(excel.state.operations.at(-1), {
+    kind: "formulas",
+    value: [
+      ["=C1", "=D1"],
+      ["=C2", "=D2"],
+    ],
+  });
 });
 
 test("setRange applies a rectangular number format matrix in the same batch", async () => {
@@ -610,6 +720,8 @@ test("setRange rejects ambiguous null formulas and invalid matrices before Excel
     { sheet: "Data", range: "A1", values: [[Number.NaN]] },
     { sheet: "Data", range: "A1:B1", values: [[1, 2]], numberFormats: [["0.00"]] },
     { sheet: "Data", range: "A1", values: [[1]], numberFormats: [[7]] },
+    { sheet: "Data", range: "A1", numberFormats: [["0".repeat(1025)]] },
+    { sheet: "  ", range: "A1", values: [[1]] },
     { sheet: "Data", range: "A1", format: {} },
     { sheet: "Data", range: "A1", format: { font: {} } },
     { sheet: "Data", range: "A1", format: { autofit_rows: false } },
@@ -639,6 +751,7 @@ test("setRange rejects ambiguous null formulas and invalid matrices before Excel
     await assert.rejects(() => adapter.setRange(input), ExcelAdapterInputError);
     assert.equal(excel.state.runs, 0, JSON.stringify(input));
   }
+  validateSetRangeInput({ sheet: "Data", range: "A1", numberFormats: [["0".repeat(1024)]] });
 });
 
 test("copyRange maps every mode to native Excel copyFrom and returns the live destination", async () => {
@@ -1320,6 +1433,25 @@ test("getRange rejects invalid or qualified A1 input before Excel.run", async ()
     );
     assert.equal(excel.state.runs, 0, range);
   }
+});
+
+test("getRange maps Office.js missing-sheet errors without masking other failures", async () => {
+  const excel = fakeReadExcel();
+  const adapter = new OfficeWorkbookAdapter(excel.run);
+  excel.state.pendingSyncError = Object.assign(new Error("Worksheet was deleted"), {
+    code: "ItemNotFound",
+  });
+  await assert.rejects(
+    () => adapter.getRange({ sheet: "Deleted", range: "A1", include: ["values"] }),
+    (error) => error?.code === "SHEET_NOT_FOUND" && /Deleted/.test(error.message),
+  );
+
+  const other = Object.assign(new Error("Excel is busy"), { code: "GeneralException" });
+  excel.state.pendingSyncError = other;
+  await assert.rejects(
+    () => adapter.getRange({ sheet: "Data Sheet", range: "A1", include: ["values"] }),
+    (error) => error === other,
+  );
 });
 
 test("inspectFormula returns exact formula/value and independent direct dependencies", async () => {

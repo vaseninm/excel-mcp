@@ -1,20 +1,22 @@
 {
+  "include": ["src", "vite.config.ts", "../shared/schemas/protocol.json"],
   "compilerOptions": {
-    "target": "ES2022",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "resolveJsonModule": true,
-    "types": ["vite/client", "office-js", "node"],
-    "skipLibCheck": true,
-    "verbatimModuleSyntax": true,
-    "noEmit": true,
     "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noUncheckedSideEffectImports": true,
+    "noFallthroughCasesInSwitch": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noUncheckedIndexedAccess": true,
-    "noFallthroughCasesInSwitch": true,
-    "noUncheckedSideEffectImports": true
-  },
-  "include": ["src", "../shared/schemas/protocol.json", "vite.config.ts"]
+
+    "noEmit": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "verbatimModuleSyntax": true,
+    "resolveJsonModule": true,
+
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["office-js", "vite/client", "node"],
+    "skipLibCheck": true
+  }
 }

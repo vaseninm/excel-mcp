@@ -102,6 +102,12 @@ type RecoveryTransportBackend interface {
 	MarkRecoveryRestored(Correlation, string, RestoreTokenClaims, string) error
 }
 
+// Optional trusted scoped backends prove target ownership before any signing
+// exchange or stream is opened. Legacy transports keep their existing behavior.
+type TransportTargetAuthorizer interface {
+	AuthorizeTarget(context.Context, SessionID, string) error
+}
+
 type SnapshotTokenBinding struct {
 	SessionID         string
 	SourceOperationID string
@@ -239,6 +245,9 @@ func (handler *TransportHTTPHandler) acceptRecoverySnapshot(response http.Respon
 		http.Error(response, "invalid recovery snapshot registration", http.StatusBadRequest)
 		return
 	}
+	if !handler.authorizeTarget(response, request, envelope.Session, envelope.ConnectionID) {
+		return
+	}
 	canonicalSnapshot, err := canonicalJSON(envelope.Snapshot.Raw)
 	if err != nil {
 		http.Error(response, "invalid recovery snapshot registration", http.StatusBadRequest)
@@ -314,6 +323,9 @@ func (handler *TransportHTTPHandler) acceptRecoveryBaseline(response http.Respon
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&envelope); err != nil || !validSnapshotDimensions(envelope.Baseline) {
 		http.Error(response, "invalid recovery baseline registration", http.StatusBadRequest)
+		return
+	}
+	if !handler.authorizeTarget(response, request, envelope.Session, envelope.ConnectionID) {
 		return
 	}
 	canonicalBaseline, err := canonicalJSON(envelope.Baseline.Raw)
@@ -399,6 +411,9 @@ func (handler *TransportHTTPHandler) acceptRecoveryRestoreAuthorization(response
 		http.Error(response, "invalid restore authorization", http.StatusBadRequest)
 		return
 	}
+	if !handler.authorizeTarget(response, request, envelope.Session, envelope.ConnectionID) {
+		return
+	}
 	claims, err := handler.restoreTokenVerifier.VerifyRestoreToken(envelope.RestoreToken)
 	if err != nil {
 		writeRestoreVerificationError(response, err)
@@ -467,6 +482,9 @@ func (handler *TransportHTTPHandler) acceptRecoveryRestored(response http.Respon
 		http.Error(response, "invalid restored registration", http.StatusBadRequest)
 		return
 	}
+	if !handler.authorizeTarget(response, request, envelope.Session, envelope.ConnectionID) {
+		return
+	}
 	claims, err := handler.restoreTokenVerifier.VerifyRestoreToken(envelope.RestoreToken)
 	if err != nil {
 		writeRestoreVerificationError(response, err)
@@ -532,6 +550,9 @@ func (handler *TransportHTTPHandler) serveEvents(response http.ResponseWriter, r
 		http.Error(response, "invalid stream identity", http.StatusBadRequest)
 		return
 	}
+	if !handler.authorizeTarget(response, request, sessionID, connectionID) {
+		return
+	}
 	flusher, ok := response.(http.Flusher)
 	if !ok {
 		http.Error(response, "streaming unsupported", http.StatusInternalServerError)
@@ -564,11 +585,17 @@ func (handler *TransportHTTPHandler) serveEvents(response http.ResponseWriter, r
 		case <-request.Context().Done():
 			return
 		case <-ticker.C:
+			if request.Context().Err() != nil {
+				return
+			}
 			if err := writeSSE(response, "heartbeat", "", streamControl("heartbeat")); err != nil {
 				return
 			}
 			flusher.Flush()
 		case result := <-next:
+			if request.Context().Err() != nil {
+				return
+			}
 			if result.err != nil {
 				return
 			}
@@ -606,6 +633,9 @@ func (handler *TransportHTTPHandler) acceptAcknowledgement(response http.Respons
 		http.Error(response, "invalid acknowledgement envelope", http.StatusBadRequest)
 		return
 	}
+	if !handler.authorizeTarget(response, request, envelope.Session, "") {
+		return
+	}
 	if err := handler.backend.AcknowledgeDelivery(envelope.correlation()); err != nil {
 		writeBackendError(response, err)
 		return
@@ -637,6 +667,9 @@ func (handler *TransportHTTPHandler) acceptResult(response http.ResponseWriter, 
 	var envelope resultEnvelope
 	if err := json.Unmarshal(canonical, &envelope); err != nil {
 		http.Error(response, "invalid result envelope", http.StatusBadRequest)
+		return
+	}
+	if !handler.authorizeTarget(response, request, envelope.Session, "") {
 		return
 	}
 	completion := Completion{
@@ -744,6 +777,16 @@ func writeRegistrationError(response http.ResponseWriter, err error) {
 
 func (handler *TransportHTTPHandler) authorize(response http.ResponseWriter, request *http.Request) bool {
 	return authorizeBearer(response, request, handler.bearerValidator)
+}
+
+func (handler *TransportHTTPHandler) authorizeTarget(response http.ResponseWriter, request *http.Request, sessionID SessionID, connectionID string) bool {
+	if guard, scoped := handler.backend.(TransportTargetAuthorizer); scoped {
+		if err := guard.AuthorizeTarget(request.Context(), sessionID, connectionID); err != nil {
+			writeBackendError(response, err)
+			return false
+		}
+	}
+	return true
 }
 
 func authorizeBearer(response http.ResponseWriter, request *http.Request, validator BearerValidator) bool {
@@ -1037,6 +1080,8 @@ func methodNotAllowed(response http.ResponseWriter, allowed string) {
 
 func writeBackendError(response http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrTransportCredentialRejected):
+		http.Error(response, "transport target rejected", http.StatusForbidden)
 	case errors.Is(err, ErrTransportNotFound):
 		http.Error(response, "transport target not found", http.StatusNotFound)
 	case errors.Is(err, ErrTransportConflict):

@@ -540,6 +540,44 @@ export interface ClientRegistration {
   client_connection_id: Identifier;
 }
 /**
+ * Authenticated bounded process lease with separate optional application-request activity. Labels convey no authority.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "client_observation".
+ */
+export interface ClientObservation {
+  client_connection_id: Identifier;
+  label: "" | "codex" | "claude-desktop" | "claude-code" | "gemini-cli" | "antigravity" | "setup-probe";
+  lease_updated_at: string;
+  last_request_at?: string;
+}
+/**
+ * Bounded owner-authenticated in-memory process leases and request activity, not a selected-workbook registry.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "client_status".
+ */
+export interface ClientStatus {
+  version: Version;
+  /**
+   * @maxItems 128
+   */
+  connections: ClientObservation[];
+}
+/**
+ * Owner-authenticated managed installation identity, not a workbook or client readiness claim.
+ *
+ * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema
+ * via the `definition` "installation_status".
+ */
+export interface InstallationStatus {
+  version: Version;
+  installation_id: string;
+  generation: number;
+  origin: string;
+  process_id: number;
+}
+/**
  * Add-in registration for one open workbook. Name and active sheet are display metadata only and never locate a session. A supplied resume credential requests the session it proves; its presence does not prove it is authentic.
  *
  * This interface was referenced by `ExcelLiveMCPProtocolV1`'s JSON-Schema

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"excel-mcp/internal/relay"
 
@@ -23,8 +24,8 @@ type ClientConnection struct {
 	selected    relay.SessionID
 }
 
-// NewClientConnection creates a lazy relay connection. Registration happens
-// on the first tool call, so MCP initialization does not depend on relay uptime.
+// NewClientConnection creates a relay connection whose registration may happen
+// on the first tool call or asynchronously in MaintainLease.
 func NewClientConnection(config RelayClientConfig) (*ClientConnection, error) {
 	if config.ClientConnectionID != "" {
 		return nil, fmt.Errorf("%w: client connection id must be issued by the relay", ErrInvalidRelayClientConfig)
@@ -34,6 +35,31 @@ func NewClientConnection(config RelayClientConfig) (*ClientConnection, error) {
 		return nil, err
 	}
 	return &ClientConnection{base: base}, nil
+}
+
+// MaintainLease keeps this stdio process visible without turning heartbeats
+// into application activity. Relay outages are retried on the next interval.
+func (connection *ClientConnection) MaintainLease(ctx context.Context) {
+	if connection == nil || connection.base == nil {
+		return
+	}
+	interval := connection.base.clientLeaseInterval
+	if interval <= 0 {
+		interval = relay.ClientLeaseTTL / 3
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		client, result := connection.registeredClient(ctx)
+		if result == nil {
+			_ = client.RenewLease(ctx)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func (connection *ClientConnection) ListWorkbooksHandler() mcp.ToolHandler {
@@ -56,7 +82,7 @@ func (connection *ClientConnection) SwitchWorkbookHandler() mcp.ToolHandler {
 		}
 		session, ok := explicitSession(request.Params.Arguments)
 		if !ok {
-			return mcpToolError("WORKBOOK_NOT_CONNECTED", "a valid workbook session is required"), nil
+			return workbookUnknownError(), nil
 		}
 		client, result := connection.registeredClient(ctx)
 		if result != nil {
@@ -113,7 +139,7 @@ func (connection *ClientConnection) Handler(tool string) (mcp.ToolHandler, error
 			connection.selectionMu.RUnlock()
 		}
 		if target == "" {
-			return mcpToolError("WORKBOOK_NOT_CONNECTED", "select a workbook or pass an explicit session"), nil
+			return workbookNotSelectedError(), nil
 		}
 		client, result := connection.registeredClient(ctx)
 		if result != nil {
@@ -125,7 +151,7 @@ func (connection *ClientConnection) Handler(tool string) (mcp.ToolHandler, error
 
 func (connection *ClientConnection) registeredClient(ctx context.Context) (*RelayClient, *mcp.CallToolResult) {
 	if connection == nil || connection.base == nil {
-		return nil, mcpToolError("WORKBOOK_NOT_CONNECTED", "the local Excel relay connection is unavailable")
+		return nil, relayUnavailableError()
 	}
 	connection.registrationMu.Lock()
 	defer connection.registrationMu.Unlock()
@@ -137,7 +163,7 @@ func (connection *ClientConnection) registeredClient(ctx context.Context) (*Rela
 		if ctx.Err() != nil {
 			return nil, mcpToolError("TIMEOUT", "relay client registration was cancelled")
 		}
-		return nil, mcpToolError("WORKBOOK_NOT_CONNECTED", "the local Excel relay is unavailable")
+		return nil, relayUnavailableError()
 	}
 	connection.client = connection.base.client(identifier)
 	return connection.client, nil

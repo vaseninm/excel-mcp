@@ -49,8 +49,11 @@ func TestClientConnectionRegistersLazilyAndRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := connectTestClient(t, runtime.sdk)
+	if instructions := client.InitializeResult().Instructions; !strings.Contains(instructions, "list_workbooks") || !strings.Contains(instructions, "switch_workbook") {
+		t.Fatalf("server instructions = %q", instructions)
+	}
 	first, err := client.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_workbooks"})
-	if err != nil || !first.IsError || mcpErrorCode(first.StructuredContent) != "WORKBOOK_NOT_CONNECTED" {
+	if err != nil || !first.IsError || mcpErrorCode(first.StructuredContent) != "WORKBOOK_NOT_CONNECTED" || mcpErrorReason(first.StructuredContent) != "relay_unavailable" {
 		t.Fatalf("first registration failure = %+v, error %v", first, err)
 	}
 	for range 2 {
@@ -92,8 +95,14 @@ func TestClientConnectionKeepsSelectionsIndependentAndFixesAcceptedTarget(t *tes
 	harness := newConnectionRelayHarness()
 	server := httptest.NewTLSServer(harness)
 	defer server.Close()
-	first := newTestClientConnection(t, server)
-	second := newTestClientConnection(t, server)
+	first, err := NewClientConnection(RelayClientConfig{Endpoint: server.URL, BearerSecret: "secret", ClientLabel: "codex", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewClientConnection(RelayClientConfig{Endpoint: server.URL, BearerSecret: "secret", ClientLabel: "claude-code", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	firstProxy, err := first.Handler("get_selection")
 	if err != nil {
@@ -110,7 +119,11 @@ func TestClientConnectionKeepsSelectionsIndependentAndFixesAcceptedTarget(t *tes
 		"switch_workbook": second.SwitchWorkbookHandler(), "get_selection": secondProxy,
 	})
 
-	assertConnectionToolError(t, callConnectionTool(t, firstMCP, "get_selection", map[string]any{}), "WORKBOOK_NOT_CONNECTED")
+	unselected := callConnectionTool(t, firstMCP, "get_selection", map[string]any{})
+	assertConnectionToolError(t, unselected, "WORKBOOK_NOT_CONNECTED")
+	if reason := mcpErrorReason(unselected.StructuredContent); reason != "workbook_not_selected" {
+		t.Fatalf("unselected reason = %q", reason)
+	}
 	if harness.registrationCount() != 0 {
 		t.Fatal("ambiguous call registered before resolving a target")
 	}
@@ -132,7 +145,11 @@ func TestClientConnectionKeepsSelectionsIndependentAndFixesAcceptedTarget(t *tes
 		t.Fatalf("connection-local selections = first %+v second %+v registrations=%d", firstCurrent, secondCurrent, harness.registrationCount())
 	}
 
-	assertConnectionToolError(t, callConnectionTool(t, firstMCP, "switch_workbook", map[string]any{"session": "missing"}), "WORKBOOK_NOT_CONNECTED")
+	unknown := callConnectionTool(t, firstMCP, "switch_workbook", map[string]any{"session": "missing"})
+	assertConnectionToolError(t, unknown, "WORKBOOK_NOT_CONNECTED")
+	if reason := mcpErrorReason(unknown.StructuredContent); reason != "workbook_unknown" {
+		t.Fatalf("unknown reason = %q", reason)
+	}
 	assertConnectionToolSuccess(t, callConnectionTool(t, firstMCP, "get_selection", map[string]any{}))
 	if current := harness.lastCommand(); current.session != "session-a" {
 		t.Fatalf("failed switch changed selection: %+v", current)

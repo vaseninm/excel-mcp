@@ -8,7 +8,7 @@
 
 import { CursorExpiredError, CursorInvalidError, type CursorKind } from "../excel/cursor";
 import type { RangeCursorState, RangePaginationLimits } from "../excel/range-pagination";
-import type { PairingCredential } from "./pairing";
+import type { RelayCredential } from "./managed-pairing";
 import { assertValid, validateSchema } from "./protocol";
 import type {
   RecoveryBaselineRegistration,
@@ -35,6 +35,7 @@ export const recoveryBaselinesPath = "/v1/recovery/baselines";
 export const recoveryRestoreAuthorizationsPath = "/v1/recovery/restore-authorizations";
 export const recoveryRestoredPath = "/v1/recovery/restored";
 export const cursorsPath = "/v1/cursors";
+export const addinCursorsPath = "/v1/addin/cursors";
 
 /** Identity the relay issued for one open workbook. */
 export interface WorkbookSession {
@@ -133,14 +134,22 @@ export function isResumeRejected(error: unknown): boolean {
 
 export interface RelayClientOptions {
   readonly origin: string;
-  readonly credential: PairingCredential;
+  readonly credential: RelayCredential;
   readonly fetch?: typeof globalThis.fetch;
+  /** Deadline for finite HTTP requests; the SSE stream is deliberately excluded. */
+  readonly finiteRequestTimeoutMs?: number;
+  readonly scheduleRequestDeadline?: (callback: () => void, milliseconds: number) => () => void;
 }
+
+const defaultFiniteRequestTimeoutMs = 15_000;
 
 export class RelayClient {
   readonly #origin: string;
-  readonly #credential: PairingCredential;
+  readonly #credential: RelayCredential;
   readonly #fetch: typeof globalThis.fetch;
+  readonly #finiteRequestTimeoutMs: number;
+  readonly #scheduleRequestDeadline: NonNullable<RelayClientOptions["scheduleRequestDeadline"]>;
+  #cursorTarget: { session: string; connection: string } | null = null;
 
   constructor(options: RelayClientOptions) {
     const origin = new URL(options.origin);
@@ -151,6 +160,46 @@ export class RelayClient {
     this.#credential = options.credential;
     // Bound so a caller-supplied fetch is not invoked as a method of this class.
     this.#fetch = (options.fetch ?? globalThis.fetch).bind(globalThis);
+    this.#finiteRequestTimeoutMs = options.finiteRequestTimeoutMs ?? defaultFiniteRequestTimeoutMs;
+    this.#scheduleRequestDeadline =
+      options.scheduleRequestDeadline ??
+      ((callback, milliseconds) => {
+        const timer = setTimeout(callback, milliseconds);
+        return () => clearTimeout(timer);
+      });
+  }
+
+  async #finiteFetch(
+    context: string,
+    input: string,
+    init: RequestInit,
+    signal?: AbortSignal,
+  ): Promise<Response> {
+    const controller = new AbortController();
+    let deadlineExpired = false;
+    const abortFromCaller = (): void => controller.abort(signal?.reason);
+    if (signal?.aborted) abortFromCaller();
+    else signal?.addEventListener("abort", abortFromCaller, { once: true });
+    const cancelDeadline = this.#scheduleRequestDeadline(() => {
+      deadlineExpired = true;
+      controller.abort();
+    }, this.#finiteRequestTimeoutMs);
+    try {
+      return await this.#fetch(input, { ...init, signal: controller.signal });
+    } catch (error) {
+      if (deadlineExpired) {
+        throw new RelayError(`The relay ${context} request timed out`, 0, true);
+      }
+      if (signal?.aborted) {
+        // Cancellation ends this connection generation. A retained result may
+        // still be delivered by the next authenticated generation.
+        throw new RelayError(`The relay ${context} request was cancelled`, 0, true);
+      }
+      throw error;
+    } finally {
+      cancelDeadline();
+      signal?.removeEventListener("abort", abortFromCaller);
+    }
   }
 
   #headers(extra?: Record<string, string>): Headers {
@@ -159,12 +208,33 @@ export class RelayClient {
     return headers;
   }
 
+  #cursorPath(): string {
+    return this.#credential.transportScope === "addin" ? addinCursorsPath : cursorsPath;
+  }
+
+  #cursorHeaders(extra?: Record<string, string>): Headers {
+    const headers = this.#headers(extra);
+    if (this.#credential.transportScope === "addin") {
+      if (!this.#cursorTarget)
+        throw new RelayError("Scoped cursors require a registered workbook session", 0, false);
+      headers.set("X-Excel-Session", this.#cursorTarget.session);
+      headers.set("X-Excel-Connection", this.#cursorTarget.connection);
+    }
+    return headers;
+  }
+
+  #cursorPolicy(): Pick<RequestInit, "credentials" | "redirect" | "cache" | "referrerPolicy"> {
+    return this.#credential.transportScope === "addin"
+      ? { credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer" }
+      : {};
+  }
+
   /**
    * Registers this workbook. Supplying a resume credential asks for exactly
    * the session it proves; the workbook name is display metadata and never
    * selects a session.
    */
-  async register(request: RegistrationRequest): Promise<WorkbookSession> {
+  async register(request: RegistrationRequest, signal?: AbortSignal): Promise<WorkbookSession> {
     const body: Record<string, unknown> = {
       version: protocolVersion,
       connection_id: request.connectionId,
@@ -174,11 +244,16 @@ export class RelayClient {
     if (request.resumeCredential) body.resume_credential = request.resumeCredential;
     assertValid("session registration", validateSchema("session_registration", body));
 
-    const response = await this.#fetch(this.#origin + registrationsPath, {
-      method: "POST",
-      headers: this.#headers({ "Content-Type": "application/json", Accept: "application/json" }),
-      body: JSON.stringify(body),
-    });
+    const response = await this.#finiteFetch(
+      "registration",
+      this.#origin + registrationsPath,
+      {
+        method: "POST",
+        headers: this.#headers({ "Content-Type": "application/json", Accept: "application/json" }),
+        body: JSON.stringify(body),
+      },
+      signal,
+    );
     if (response.status === 403) throw new ResumeRejectedError();
     if (!response.ok) throw relayError("registration", response.status);
 
@@ -204,9 +279,11 @@ export class RelayClient {
           false,
         );
       }
+      this.#cursorTarget = { session: result.session, connection: request.connectionId };
       return { session: result.session, resumeCredential: request.resumeCredential, resumed: true };
     }
     // The schema already requires a credential on a new registration.
+    this.#cursorTarget = { session: result.session, connection: request.connectionId };
     return {
       session: result.session,
       resumeCredential: result.resume_credential as string,
@@ -215,13 +292,18 @@ export class RelayClient {
   }
 
   /** Confirms one current delivery. A stale acknowledgement is not an error worth retrying. */
-  async acknowledge(acknowledgement: Record<string, unknown>): Promise<void> {
+  async acknowledge(acknowledgement: Record<string, unknown>, signal?: AbortSignal): Promise<void> {
     assertValid("acknowledgement", validateSchema("acknowledgement", acknowledgement));
-    const response = await this.#fetch(this.#origin + acknowledgementsPath, {
-      method: "POST",
-      headers: this.#headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify(acknowledgement),
-    });
+    const response = await this.#finiteFetch(
+      "acknowledgement",
+      this.#origin + acknowledgementsPath,
+      {
+        method: "POST",
+        headers: this.#headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify(acknowledgement),
+      },
+      signal,
+    );
     if (!response.ok) throw relayError("acknowledgement", response.status);
   }
 
@@ -229,13 +311,18 @@ export class RelayClient {
    * Posts a terminal result. Returning normally is the durable ACK: only then
    * may the caller stop retaining the result.
    */
-  async postResult(result: Record<string, unknown>): Promise<void> {
+  async postResult(result: Record<string, unknown>, signal?: AbortSignal): Promise<void> {
     assertValid("result", validateSchema("result", result));
-    const response = await this.#fetch(this.#origin + resultsPath, {
-      method: "POST",
-      headers: this.#headers({ "Content-Type": "application/json" }),
-      body: JSON.stringify(result),
-    });
+    const response = await this.#finiteFetch(
+      "result",
+      this.#origin + resultsPath,
+      {
+        method: "POST",
+        headers: this.#headers({ "Content-Type": "application/json" }),
+        body: JSON.stringify(result),
+      },
+      signal,
+    );
     if (!response.ok) throw relayError("result", response.status);
   }
 
@@ -262,14 +349,18 @@ export class RelayClient {
       "recovery snapshot registration",
       validateSchema("recovery_snapshot_registration", body),
     );
-    const response = await this.#fetch(this.#origin + recoverySnapshotsPath, {
-      method: "POST",
-      headers: this.#headers({
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      }),
-      body: JSON.stringify(body),
-    });
+    const response = await this.#finiteFetch(
+      "recovery snapshot registration",
+      this.#origin + recoverySnapshotsPath,
+      {
+        method: "POST",
+        headers: this.#headers({
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        }),
+        body: JSON.stringify(body),
+      },
+    );
     if (!response.ok) throw relayError("recovery snapshot registration", response.status);
 
     const payload: unknown = await response.json();
@@ -306,14 +397,18 @@ export class RelayClient {
       "recovery baseline registration",
       validateSchema("recovery_baseline_registration", body),
     );
-    const response = await this.#fetch(this.#origin + recoveryBaselinesPath, {
-      method: "POST",
-      headers: this.#headers({
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      }),
-      body: JSON.stringify(body),
-    });
+    const response = await this.#finiteFetch(
+      "recovery baseline registration",
+      this.#origin + recoveryBaselinesPath,
+      {
+        method: "POST",
+        headers: this.#headers({
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        }),
+        body: JSON.stringify(body),
+      },
+    );
     if (!response.ok) throw relayError("recovery baseline registration", response.status);
 
     const payload: unknown = await response.json();
@@ -349,11 +444,18 @@ export class RelayClient {
       "recovery restore authorization",
       validateSchema("recovery_restore_authorization", body),
     );
-    const response = await this.#fetch(this.#origin + recoveryRestoreAuthorizationsPath, {
-      method: "POST",
-      headers: this.#headers({ "Content-Type": "application/json", Accept: "application/json" }),
-      body: JSON.stringify(body),
-    });
+    const response = await this.#finiteFetch(
+      "recovery restore authorization",
+      this.#origin + recoveryRestoreAuthorizationsPath,
+      {
+        method: "POST",
+        headers: this.#headers({
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        }),
+        body: JSON.stringify(body),
+      },
+    );
     if (!response.ok) throw relayError("recovery restore authorization", response.status);
     const payload: unknown = await response.json();
     assertValid(
@@ -382,11 +484,18 @@ export class RelayClient {
       "recovery restored registration",
       validateSchema("recovery_restored_registration", body),
     );
-    const response = await this.#fetch(this.#origin + recoveryRestoredPath, {
-      method: "POST",
-      headers: this.#headers({ "Content-Type": "application/json", Accept: "application/json" }),
-      body: JSON.stringify(body),
-    });
+    const response = await this.#finiteFetch(
+      "recovery restored registration",
+      this.#origin + recoveryRestoredPath,
+      {
+        method: "POST",
+        headers: this.#headers({
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        }),
+        body: JSON.stringify(body),
+      },
+    );
     if (!response.ok) throw relayError("recovery restored registration", response.status);
     const payload: unknown = await response.json();
     assertValid(
@@ -409,10 +518,15 @@ export class RelayClient {
   }
 
   async limits(): Promise<RangePaginationLimits> {
-    const response = await this.#fetch(this.#origin + cursorsPath, {
-      method: "GET",
-      headers: this.#headers({ Accept: "application/json" }),
-    });
+    const response = await this.#finiteFetch(
+      "range pagination limits",
+      this.#origin + this.#cursorPath(),
+      {
+        ...this.#cursorPolicy(),
+        method: "GET",
+        headers: this.#cursorHeaders({ Accept: "application/json" }),
+      },
+    );
     if (!response.ok) throw relayError("range pagination limits", response.status);
     const payload: unknown = await response.json();
     if (!isRecord(payload) || payload.version !== protocolVersion) {
@@ -440,11 +554,19 @@ export class RelayClient {
   }
 
   async saveCursor(kind: CursorKind, state: unknown): Promise<string> {
-    const response = await this.#fetch(this.#origin + cursorsPath, {
-      method: "POST",
-      headers: this.#headers({ "Content-Type": "application/json", Accept: "application/json" }),
-      body: JSON.stringify({ version: protocolVersion, kind, state }),
-    });
+    const response = await this.#finiteFetch(
+      "range cursor creation",
+      this.#origin + this.#cursorPath(),
+      {
+        ...this.#cursorPolicy(),
+        method: "POST",
+        headers: this.#cursorHeaders({
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        }),
+        body: JSON.stringify({ version: protocolVersion, kind, state }),
+      },
+    );
     if (!response.ok) throw relayError("range cursor creation", response.status);
     const payload: unknown = await response.json();
     if (
@@ -467,11 +589,16 @@ export class RelayClient {
   }
 
   async consumeCursor(kind: CursorKind, cursor: string): Promise<unknown> {
-    const response = await this.#fetch(
-      `${this.#origin}${cursorsPath}/${encodeURIComponent(cursor)}`,
+    const response = await this.#finiteFetch(
+      "range cursor lookup",
+      `${this.#origin}${this.#cursorPath()}/${encodeURIComponent(cursor)}`,
       {
+        ...this.#cursorPolicy(),
         method: "POST",
-        headers: this.#headers({ "Content-Type": "application/json", Accept: "application/json" }),
+        headers: this.#cursorHeaders({
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        }),
         body: JSON.stringify({ version: protocolVersion, kind }),
       },
     );
@@ -486,9 +613,10 @@ export class RelayClient {
   }
 
   async remove(cursor: string): Promise<void> {
-    const response = await this.#fetch(
-      `${this.#origin}${cursorsPath}/${encodeURIComponent(cursor)}`,
-      { method: "DELETE", headers: this.#headers() },
+    const response = await this.#finiteFetch(
+      "range cursor removal",
+      `${this.#origin}${this.#cursorPath()}/${encodeURIComponent(cursor)}`,
+      { ...this.#cursorPolicy(), method: "DELETE", headers: this.#cursorHeaders() },
     );
     if (!response.ok) throw relayError("range cursor removal", response.status);
   }

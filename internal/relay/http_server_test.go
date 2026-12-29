@@ -331,6 +331,28 @@ func TestHTTPServerGracefulShutdownWaitsForActiveHandler(t *testing.T) {
 	}
 }
 
+func TestHTTPServerShutdownDoesNotWaitForUnusedConnections(t *testing.T) {
+	serverTLS, clientTLS := testTLSConfigs(t)
+	server, err := NewHTTPServer(HTTPServerConfig{Address: "127.0.0.1:0", TLSConfig: serverTLS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// A spare client connection: the handshake is done, no request ever follows.
+	connection, err := tls.Dial("tcp", server.Addr().String(), clientTLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown waited for an unused connection: %v", err)
+	}
+}
+
 func TestHTTPServerCloseForcesActiveConnection(t *testing.T) {
 	serverTLS, clientTLS := testTLSConfigs(t)
 	entered := make(chan struct{})

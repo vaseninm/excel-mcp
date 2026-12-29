@@ -111,6 +111,8 @@ type Registry struct {
 	sessions        map[relay.SessionID]*session
 	requests        map[relay.RequestID]*entry
 	closed          bool
+	draining        bool
+	drainChanged    chan struct{}
 }
 
 type session struct {
@@ -199,6 +201,7 @@ func NewRegistry(config Config) (*Registry, error) {
 		continuityStore: config.ContinuityStore,
 		sessions:        make(map[relay.SessionID]*session),
 		requests:        make(map[relay.RequestID]*entry),
+		drainChanged:    make(chan struct{}),
 	}, nil
 }
 
@@ -210,7 +213,7 @@ func (r *Registry) RegisterNew(connectionID ConnectionID, name, activeSheet stri
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
+	if r.closed || r.draining {
 		return Workbook{}, "", ErrClosed
 	}
 	if r.continuityStore == nil {
@@ -245,7 +248,7 @@ func (r *Registry) Resume(credential ResumeCredential, connectionID ConnectionID
 	workbook := Workbook{ID: sessionID, ConnectionID: connectionID, Name: name, ActiveSheet: activeSheet}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
+	if r.closed || r.draining {
 		return Workbook{}, ErrClosed
 	}
 	if _, exists := r.sessions[sessionID]; !exists {
@@ -267,7 +270,7 @@ func (r *Registry) Register(workbook Workbook) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
+	if r.closed || r.draining {
 		return ErrClosed
 	}
 	if r.continuityStore != nil {
@@ -290,7 +293,7 @@ func (r *Registry) Reconnect(workbook Workbook) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
+	if r.closed || r.draining {
 		return ErrClosed
 	}
 	if r.continuityStore != nil {
@@ -419,7 +422,7 @@ func (r *Registry) Enqueue(request Request) (*Handle, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
+	if r.closed || r.draining {
 		return nil, ErrClosed
 	}
 	if _, exists := r.requests[request.Correlation.RequestID]; exists {
@@ -878,6 +881,7 @@ func (r *Registry) CompleteWithRecovery(correlation relay.Correlation, completio
 			Snapshot: request.lifecycle.Snapshot(),
 			Payload:  append(json.RawMessage(nil), payload...),
 		}, nil)
+		r.signalDrainLocked()
 	}
 	return durableDisposition, nil
 }
@@ -888,7 +892,7 @@ func (r *Registry) CompleteWithRecovery(correlation relay.Correlation, completio
 func (r *Registry) CleanupExpired(now time.Time) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed {
+	if r.closed || r.draining {
 		return 0, ErrClosed
 	}
 	type dueReplay struct {
@@ -1034,6 +1038,64 @@ func (r *Registry) CompleteRecoveredOperation(correlation relay.Correlation, com
 	return r.operationStore.Complete(correlation.OperationID, correlation, completion, payload, recovery)
 }
 
+// Drain closes admission and cancels queued work without dispatching it. Existing
+// SSE connections and completion/recovery routes remain live until Close, so an
+// already dispatched command can still finish durably. Reconnect/read replay is
+// disabled. A timeout does not erase correlations: the caller must Close to
+// persist remaining mutation UNKNOWN states and release transport waiters.
+func (r *Registry) Drain(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("drain sessions: context is required")
+	}
+	r.mu.Lock()
+	if !r.closed && !r.draining {
+		r.draining = true
+		for id, request := range r.requests {
+			request.replayDue, request.replayEpoch = time.Time{}, 0
+			if request.lifecycle.Snapshot().Transport != relay.TransportQueued {
+				continue
+			}
+			_ = request.lifecycle.CancelBeforeDispatch()
+			request.payload = nil
+			r.deactivateLocked(request)
+			r.notifyLocked(request, Result{Snapshot: request.lifecycle.Snapshot()}, ErrClosed)
+			delete(r.requests, id)
+		}
+		for _, s := range r.sessions {
+			clear(s.queue)
+			s.queue = nil
+			r.broadcastLocked(s)
+		}
+	}
+	for {
+		pending := false
+		for _, request := range r.requests {
+			state := request.lifecycle.Snapshot().Transport
+			if state == relay.TransportPossiblyDispatched || state == relay.TransportAcknowledged {
+				pending = true
+				break
+			}
+		}
+		if r.closed || !pending {
+			r.mu.Unlock()
+			return nil
+		}
+		changed := r.drainChanged
+		r.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-changed:
+		}
+		r.mu.Lock()
+	}
+}
+
+func (r *Registry) signalDrainLocked() {
+	close(r.drainChanged)
+	r.drainChanged = make(chan struct{})
+}
+
 // Close wakes all blocked Next calls and resolves all current waiters. It is
 // idempotent and starts no cleanup goroutine.
 func (r *Registry) Close() error {
@@ -1043,6 +1105,7 @@ func (r *Registry) Close() error {
 		return nil
 	}
 	r.closed = true
+	r.signalDrainLocked()
 	var closeErr error
 	for _, request := range r.requests {
 		snapshot := request.lifecycle.Snapshot()

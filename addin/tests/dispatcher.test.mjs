@@ -2,8 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadBridgeModule } from "./helpers/load-module.mjs";
 
-const { Dispatcher, NormalizedError, readSuccessEnvelopeByteLength, UncorrelatableCommandError } =
-  await loadBridgeModule("src/bridge/dispatcher.ts");
+const {
+  Dispatcher,
+  DispatchExecutionLane,
+  NormalizedError,
+  readSuccessEnvelopeByteLength,
+  UncorrelatableCommandError,
+} = await loadBridgeModule("src/bridge/dispatcher.ts");
 
 function command(overrides = {}) {
   return {
@@ -342,6 +347,58 @@ test("a failed command does not stall the queue", async () => {
     }),
   );
   assert.equal(next.ok, true);
+});
+
+test("connection generations sharing one execution lane never overlap", async () => {
+  const lane = new DispatchExecutionLane();
+  const events = [];
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const first = new Dispatcher(
+    {
+      set_range: async () => {
+        events.push("old:start");
+        await firstGate;
+        events.push("old:end");
+        return {
+          result: safeWriteResult(),
+          mutation: { outcome: "applied", recovery: { state: "unavailable", reason: "none" } },
+        };
+      },
+    },
+    lane,
+  );
+  const second = new Dispatcher(
+    {
+      set_range: async () => {
+        events.push("new:start");
+        return {
+          result: safeWriteResult({ affected_range: "A2" }),
+          mutation: { outcome: "applied", recovery: { state: "unavailable", reason: "none" } },
+        };
+      },
+    },
+    lane,
+  );
+
+  const oldResult = first.dispatch(writeCommand());
+  await new Promise((resolve) => setImmediate(resolve));
+  const newResult = second.dispatch(
+    writeCommand({
+      id: "request-2",
+      operation_id: "op-2",
+      nonce: "nonce-2",
+      delivery_id: "delivery-2",
+      arguments: { sheet: "S", range: "A2", operation_id: "op-2", values: [[2]] },
+    }),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ["old:start"]);
+  releaseFirst();
+  await Promise.all([oldResult, newResult]);
+  assert.deepEqual(events, ["old:start", "old:end", "new:start"]);
 });
 
 test("the handler table is explicit", () => {

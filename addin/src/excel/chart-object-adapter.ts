@@ -135,13 +135,16 @@ export class OfficeChartObjectAdapter implements ObjectCapabilityAdapter<"chart"
   readonly objectType = "chart" as const;
   readonly #run: ExcelBatchRunner;
   readonly #supportsApi: (version: ChartApiVersion) => boolean;
+  readonly #isMacHost: () => boolean;
 
   constructor(
     run?: ExcelBatchRunner,
     supportsApi: (version: ChartApiVersion) => boolean = supportsExcelApi,
+    isMacHost: () => boolean = isMacExcelHost,
   ) {
     this.#run = run ?? ((batch) => Excel.run(batch));
     this.#supportsApi = supportsApi;
+    this.#isMacHost = isMacHost;
   }
 
   async execute(
@@ -239,6 +242,11 @@ export class OfficeChartObjectAdapter implements ObjectCapabilityAdapter<"chart"
     const type = input.chartType === undefined ? undefined : chartType(input.chartType);
     validateChartProperties(input);
     if (type !== undefined) this.#assertChartTypeAvailable(type);
+    if (type === "Waterfall" && this.#isMacHost()) {
+      throw new ExcelAdapterCapabilityError(
+        "Updating an existing chart to Waterfall is not supported by Excel for Mac",
+      );
+    }
     if (
       source === undefined &&
       type === undefined &&
@@ -512,4 +520,8 @@ function supportsExcelApi(version: ChartApiVersion): boolean {
   return (
     typeof Office === "undefined" || Office.context.requirements.isSetSupported("ExcelApi", version)
   );
+}
+
+function isMacExcelHost(): boolean {
+  return typeof Office !== "undefined" && Office.context.platform === Office.PlatformType.Mac;
 }

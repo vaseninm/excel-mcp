@@ -89,7 +89,7 @@ func TestRelayClientProxyReturnsValidatedStructuredResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.IsError || mcpErrorCode(result.StructuredContent) != "WORKBOOK_NOT_CONNECTED" || calls.Load() != 1 {
+	if !result.IsError || mcpErrorCode(result.StructuredContent) != "WORKBOOK_NOT_CONNECTED" || mcpErrorReason(result.StructuredContent) != "workbook_not_selected" || calls.Load() != 1 {
 		t.Fatalf("missing explicit session result = %+v calls=%d", result, calls.Load())
 	}
 }
@@ -269,13 +269,14 @@ func TestRelayClientMapsHTTPFailuresWithoutFollowingRedirects(t *testing.T) {
 		status   int
 		location string
 		code     string
+		reason   string
 	}{
-		"missing":      {status: http.StatusNotFound, code: "WORKBOOK_NOT_CONNECTED"},
-		"disconnected": {status: http.StatusGone, code: "SESSION_DISCONNECTED"},
+		"missing":      {status: http.StatusNotFound, code: "WORKBOOK_NOT_CONNECTED", reason: "workbook_unknown"},
+		"disconnected": {status: http.StatusGone, code: "SESSION_DISCONNECTED", reason: "workbook_disconnected"},
 		"conflict":     {status: http.StatusConflict, code: "OPERATION_ID_CONFLICT"},
 		"timeout":      {status: http.StatusGatewayTimeout, code: "TIMEOUT"},
-		"unavailable":  {status: http.StatusServiceUnavailable, code: "WORKBOOK_NOT_CONNECTED"},
-		"redirect":     {status: http.StatusTemporaryRedirect, location: redirectTarget.URL, code: "WORKBOOK_NOT_CONNECTED"},
+		"unavailable":  {status: http.StatusServiceUnavailable, code: "WORKBOOK_NOT_CONNECTED", reason: "relay_unavailable"},
+		"redirect":     {status: http.StatusTemporaryRedirect, location: redirectTarget.URL, code: "WORKBOOK_NOT_CONNECTED", reason: "relay_unavailable"},
 	}
 	for name, testCase := range testCases {
 		t.Run(name, func(t *testing.T) {
@@ -293,6 +294,9 @@ func TestRelayClientMapsHTTPFailuresWithoutFollowingRedirects(t *testing.T) {
 			}
 			if !result.IsError || mcpErrorCode(result.StructuredContent) != testCase.code {
 				t.Fatalf("result = %+v, want code %s", result, testCase.code)
+			}
+			if reason := mcpErrorReason(result.StructuredContent); reason != testCase.reason {
+				t.Fatalf("reason = %q, want %q", reason, testCase.reason)
 			}
 		})
 	}
@@ -531,6 +535,14 @@ func mcpErrorCode(value any) string {
 	errorObject, _ := structured["error"].(map[string]any)
 	code, _ := errorObject["code"].(string)
 	return code
+}
+
+func mcpErrorReason(value any) string {
+	structured, _ := value.(map[string]any)
+	errorObject, _ := structured["error"].(map[string]any)
+	details, _ := errorObject["details"].(map[string]any)
+	reason, _ := details["reason"].(string)
+	return reason
 }
 
 func TestMCPServerRunUsesProvidedPersistentTransport(t *testing.T) {

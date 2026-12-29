@@ -14,6 +14,9 @@ import (
 
 const (
 	CursorsPath               = "/v1/cursors"
+	AddinCursorsPath          = "/v1/addin/cursors"
+	CursorSessionHeader       = "X-Excel-Session"
+	CursorConnectionHeader    = "X-Excel-Connection"
 	RangeCursorsPath          = CursorsPath // compatibility name for existing callers
 	defaultRangeMaxCells      = 10_000
 	defaultRangeMaxBytes      = 1 << 20
@@ -129,7 +132,7 @@ func (handler *RangeCursorHTTPHandler) serveCollection(response http.ResponseWri
 			return
 		}
 		if err != nil {
-			writeControlError(response, err)
+			handler.writeBackendError(response, err)
 			return
 		}
 		handler.writeJSON(response, http.StatusOK, map[string]any{"version": protocol.CurrentVersion, "cursor": token})
@@ -162,7 +165,7 @@ func (handler *RangeCursorHTTPHandler) serveItem(response http.ResponseWriter, r
 			handler.writeCursorError(response, http.StatusBadRequest, "CURSOR_INVALID", "cursor is invalid for this operation")
 			return
 		case err != nil:
-			writeControlError(response, err)
+			handler.writeBackendError(response, err)
 			return
 		}
 		handler.writeJSON(response, http.StatusOK, map[string]any{"version": protocol.CurrentVersion, "state": state})
@@ -171,12 +174,23 @@ func (handler *RangeCursorHTTPHandler) serveItem(response http.ResponseWriter, r
 			handler.writeCursorError(response, http.StatusBadRequest, "CURSOR_INVALID", "invalid cursor token")
 			return
 		} else if err != nil {
-			writeControlError(response, err)
+			handler.writeBackendError(response, err)
 			return
 		}
 		response.WriteHeader(http.StatusNoContent)
 	default:
 		rangeMethodNotAllowed(response, http.MethodPost+", "+http.MethodDelete)
+	}
+}
+
+func (handler *RangeCursorHTTPHandler) writeBackendError(response http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrTransportCredentialRejected):
+		writeBackendError(response, err)
+	case errors.Is(err, pagination.ErrLimit):
+		handler.writeCursorError(response, http.StatusTooManyRequests, "CURSOR_LIMIT", "cursor capacity reached")
+	default:
+		writeControlError(response, err)
 	}
 }
 

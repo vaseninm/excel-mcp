@@ -81,11 +81,12 @@ function httpsBridgedFetch(origin) {
   };
 }
 
-function newClient(origin) {
+function newClient(origin, options = {}) {
   return new RelayClient({
     origin: "https://localhost:3000",
     credential,
     fetch: httpsBridgedFetch(origin),
+    ...options,
   });
 }
 
@@ -102,6 +103,145 @@ test("connection identity generation fails closed without Web Crypto", () => {
 
 test("the client rejects a non-HTTPS relay origin", () => {
   assert.throws(() => new RelayClient({ origin: "http://localhost:3000", credential }), /HTTPS/);
+});
+
+function manualDeadline() {
+  const tasks = [];
+  return {
+    schedule(callback, milliseconds) {
+      const task = { callback, milliseconds, active: true };
+      tasks.push(task);
+      return () => {
+        task.active = false;
+      };
+    },
+    expire() {
+      const task = tasks.find((candidate) => candidate.active);
+      assert.ok(task, "a finite request deadline must be scheduled");
+      task.active = false;
+      task.callback();
+    },
+    get scheduled() {
+      return tasks.filter((task) => task.active).length;
+    },
+  };
+}
+
+function hangingFetch(signals) {
+  return (_input, init) =>
+    new Promise((_resolve, reject) => {
+      signals.push(init.signal);
+      init.signal.addEventListener(
+        "abort",
+        () => reject(init.signal.reason ?? new Error("aborted")),
+        { once: true },
+      );
+    });
+}
+
+test("registration, acknowledgement and result posts have finite deadlines", async () => {
+  const cases = [
+    [
+      "registration",
+      (client) =>
+        client.register({
+          connectionId: "addin-deadline",
+          name: "model.xlsx",
+          activeSheet: "Revenue",
+        }),
+    ],
+    [
+      "acknowledgement",
+      (client) =>
+        client.acknowledge({
+          version: "1.0.0",
+          id: "request-deadline",
+          session: "session-a",
+          nonce: "nonce-deadline",
+          delivery_id: "delivery-deadline",
+        }),
+    ],
+    [
+      "result",
+      (client) =>
+        client.postResult({
+          version: "1.0.0",
+          id: "request-deadline",
+          session: "session-a",
+          nonce: "nonce-deadline",
+          delivery_id: "delivery-deadline",
+          ok: true,
+          result: {},
+        }),
+    ],
+  ];
+  for (const [name, invoke] of cases) {
+    const deadline = manualDeadline();
+    const signals = [];
+    const client = new RelayClient({
+      origin: "https://localhost:3000",
+      credential,
+      fetch: hangingFetch(signals),
+      finiteRequestTimeoutMs: 123,
+      scheduleRequestDeadline: deadline.schedule,
+    });
+    const pending = invoke(client);
+    assert.equal(signals.length, 1, `${name} passes an abort signal to fetch`);
+    deadline.expire();
+    await assert.rejects(
+      () => pending,
+      (error) =>
+        error instanceof RelayError &&
+        error.status === 0 &&
+        error.retryable === true &&
+        /timed out/.test(error.message),
+    );
+    assert.equal(signals[0].aborted, true);
+  }
+});
+
+test("caller cancellation aborts a finite request while SSE has no finite deadline", async () => {
+  const deadline = manualDeadline();
+  const signals = [];
+  const client = new RelayClient({
+    origin: "https://localhost:3000",
+    credential,
+    fetch: hangingFetch(signals),
+    scheduleRequestDeadline: deadline.schedule,
+  });
+  const controller = new AbortController();
+  const pending = client.register(
+    { connectionId: "addin-cancel", name: "model.xlsx", activeSheet: "Revenue" },
+    controller.signal,
+  );
+  controller.abort();
+  await assert.rejects(
+    () => pending,
+    (error) => error instanceof RelayError && error.status === 0 && /cancelled/.test(error.message),
+  );
+  assert.equal(deadline.scheduled, 0, "cancellation clears the finite deadline");
+
+  let schedules = 0;
+  const sseClient = new RelayClient({
+    origin: "https://localhost:3000",
+    credential,
+    fetch: async () =>
+      new Response("event: ready\ndata: {}\n\n", {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      }),
+    scheduleRequestDeadline() {
+      schedules += 1;
+      return () => {};
+    },
+  });
+  const streamAbort = new AbortController();
+  const events = [];
+  for await (const event of sseClient.events("session-a", "addin-sse", streamAbort.signal)) {
+    events.push(event.event);
+  }
+  assert.deepEqual(events, ["ready"]);
+  assert.equal(schedules, 0, "the long-lived SSE request does not use a finite deadline");
 });
 
 test("range pagination limits and opaque cursor state round trip through authenticated relay calls", async (t) => {
@@ -617,11 +757,17 @@ function fakeRelay() {
     }
     relay.posted.push(structuredClone(envelope));
   };
-  relay.events = async function* () {
+  relay.events = async function* (_session, _connectionId, signal) {
     const channel = newChannel();
     relay.streams.push(channel);
     relay.openStream = channel;
-    yield* channel.iterate();
+    const onAbort = () => channel.close();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      yield* channel.iterate();
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+    }
   };
   return relay;
 }
@@ -728,6 +874,406 @@ async function settle() {
   for (let index = 0; index < 10; index += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
+function resultRetryClock() {
+  const tasks = [];
+  const delays = [];
+  return {
+    delays,
+    schedule(callback, delay) {
+      delays.push(delay);
+      const task = { callback, active: true };
+      tasks.push(task);
+      return () => {
+        task.active = false;
+      };
+    },
+    get pending() {
+      return tasks.filter((task) => task.active).length;
+    },
+    async tick() {
+      const task = tasks.find((candidate) => candidate.active);
+      assert.ok(task, "a result retry must be pending");
+      task.active = false;
+      task.callback();
+      await settle();
+    },
+  };
+}
+
+test("stop aborts a hung registration and lets the run loop finish", async () => {
+  const signals = [];
+  const client = new RelayClient({
+    origin: "https://localhost:3000",
+    credential,
+    fetch: hangingFetch(signals),
+    scheduleRequestDeadline: () => () => {},
+  });
+  const transport = new AddinTransport({
+    client,
+    dispatcher: { dispatch: async () => assert.fail("registration never completed") },
+    identity: async () => ({ name: "model.xlsx", activeSheet: "Revenue" }),
+    newConnectionId: () => "addin-hung-registration",
+    sleep: async () => new Promise(() => {}),
+  });
+
+  const finished = transport.run();
+  await settle();
+  assert.equal(signals.length, 1);
+  await transport.stop();
+  await finished;
+  assert.equal(signals[0].aborted, true);
+  assert.equal(transport.isRunning, false);
+});
+
+function terminalResult(command) {
+  return {
+    version: "1.0.0",
+    id: command.id,
+    session: command.session,
+    nonce: command.nonce,
+    delivery_id: command.delivery_id,
+    operation_id: command.operation_id,
+    execution_state: "succeeded",
+    mutation_outcome: "applied",
+    retry_safe: false,
+    recovery: { state: "unavailable", reason: "recovery_not_supported" },
+    ok: true,
+    result: { success: true },
+  };
+}
+
+test("a retained mutation result reaches the relay with SSE still connected and no new execution", async (t) => {
+  const relay = fakeRelay();
+  const clock = resultRetryClock();
+  let executions = 0;
+  const { transport, statuses } = startTransport(
+    t,
+    relay,
+    {
+      async dispatch(command) {
+        executions++;
+        return terminalResult(command);
+      },
+    },
+    { scheduleResultRetry: clock.schedule },
+  );
+  await settle();
+  relay.failResults = 1;
+  relay.openStream.emit("ready", {});
+  relay.openStream.emit("command", setRangeCommand("retry-live", "delivery-1", "operation-live"));
+  await settle();
+  assert.equal(transport.retainedCount, 1);
+  assert.equal(clock.pending, 1);
+  relay.openStream.emit("heartbeat", {});
+  await clock.tick();
+  assert.equal(relay.registrations.length, 1);
+  assert.equal(relay.posted.length, 1);
+  assert.equal(relay.posted[0].operation_id, "operation-live");
+  assert.equal(relay.posted[0].mutation_outcome, "applied");
+  assert.equal(executions, 1);
+  assert.equal(transport.retainedCount, 0);
+  assert.equal(clock.pending, 0);
+  assert.equal(statuses.at(-1).retained, 0);
+});
+
+test("result retries back off to the cap and stop cancels further attempts", async (t) => {
+  const relay = fakeRelay();
+  const clock = resultRetryClock();
+  let attempts = 0;
+  relay.postResult = async () => {
+    attempts++;
+    throw new Error("temporary network failure");
+  };
+  const { transport } = startTransport(
+    t,
+    relay,
+    {
+      async dispatch(command) {
+        return terminalResult(command);
+      },
+    },
+    {
+      scheduleResultRetry: clock.schedule,
+      retryBaseMs: 10,
+      retryMaxMs: 25,
+    },
+  );
+  await settle();
+  relay.openStream.emit("ready", {});
+  relay.openStream.emit("command", setRangeCommand("retry-cap", "delivery-1", "operation-cap"));
+  await settle();
+  for (let index = 0; index < 3; index++) {
+    assert.equal(clock.pending, 1);
+    await clock.tick();
+  }
+  assert.deepEqual(clock.delays, [10, 20, 25, 25]);
+  assert.equal(attempts, 4);
+  transport.stop();
+  assert.equal(clock.pending, 0);
+  await settle();
+  assert.equal(attempts, 4);
+  assert.equal(transport.retainedCount, 1);
+});
+
+test("an outage after a working connection starts with short pauses and one message", async (t) => {
+  const relay = fakeRelay();
+  const register = relay.register.bind(relay);
+  let offline = true;
+  relay.register = async (...parts) => {
+    if (offline) throw new Error("connection refused");
+    return register(...parts);
+  };
+  const pauses = [];
+  let wake = () => {};
+  const { statuses } = startTransport(
+    t,
+    relay,
+    { dispatch: async () => terminalResult({}) },
+    {
+      sleep: (ms) => {
+        pauses.push(ms);
+        return new Promise((resolve) => {
+          wake = resolve;
+        });
+      },
+    },
+  );
+  for (let index = 0; index < 4; index++) {
+    await settle();
+    wake();
+  }
+  await settle();
+  assert.deepEqual(pauses, [500, 1000, 1500, 1500, 1500]);
+  offline = false;
+  wake();
+  await settle();
+  relay.openStream.emit("ready", {});
+  await settle();
+  const phases = statuses
+    .map((status) => status.phase)
+    .filter((phase, i, all) => phase !== all[i - 1]);
+  assert.deepEqual(phases, ["registering", "reconnecting", "connected"]);
+  offline = true;
+  relay.openStream.close();
+  await settle();
+  assert.equal(pauses.at(-1), 500);
+});
+
+test("result retry budget exhausts without dropping or re-executing the command", async (t) => {
+  const relay = fakeRelay();
+  const clock = resultRetryClock();
+  let attempts = 0;
+  let executions = 0;
+  relay.postResult = async () => {
+    attempts += 1;
+    throw new RelayError("temporary", 503, true);
+  };
+  const { transport } = startTransport(
+    t,
+    relay,
+    {
+      async dispatch(command) {
+        executions += 1;
+        return terminalResult(command);
+      },
+    },
+    {
+      scheduleResultRetry: clock.schedule,
+      resultRetryLimit: 2,
+      retryBaseMs: 10,
+    },
+  );
+  await settle();
+  relay.openStream.emit("ready", {});
+  relay.openStream.emit(
+    "command",
+    setRangeCommand("retry-budget", "delivery-budget", "operation-budget"),
+  );
+  await settle();
+  await clock.tick();
+  await clock.tick();
+
+  assert.equal(attempts, 3, "one initial POST plus two bounded retries");
+  assert.equal(executions, 1);
+  assert.equal(clock.pending, 0);
+  assert.equal(transport.retainedCount, 1);
+});
+
+test("permanent result rejection stays retained and terminates the denied generation", async (t) => {
+  const relay = fakeRelay();
+  const clock = resultRetryClock();
+  let attempts = 0;
+  relay.postResult = async () => {
+    attempts++;
+    throw new RelayError("revoked credential", 403, false);
+  };
+  const { transport, statuses, finished } = startTransport(
+    t,
+    relay,
+    {
+      async dispatch(command) {
+        return terminalResult(command);
+      },
+    },
+    { scheduleResultRetry: clock.schedule },
+  );
+  await settle();
+  relay.openStream.emit(
+    "command",
+    setRangeCommand("retry-denied", "delivery-1", "operation-denied"),
+  );
+  await settle();
+  assert.equal(attempts, 1);
+  assert.equal(clock.pending, 0);
+  assert.equal(transport.retainedCount, 1);
+  await finished;
+  assert.equal(transport.isRunning, false);
+  assert.equal(statuses.at(-1).phase, "failed");
+});
+
+test("timer delivery and reconnect share one in-flight result POST", async (t) => {
+  const relay = fakeRelay();
+  const clock = resultRetryClock();
+  let attempts = 0,
+    executions = 0,
+    release;
+  relay.postResult = async (envelope) => {
+    attempts++;
+    if (attempts === 1) throw new RelayError("temporary", 503, true);
+    await new Promise((resolve) => {
+      release = resolve;
+    });
+    relay.posted.push(structuredClone(envelope));
+  };
+  const { transport } = startTransport(
+    t,
+    relay,
+    {
+      async dispatch(command) {
+        executions++;
+        return terminalResult(command);
+      },
+    },
+    { scheduleResultRetry: clock.schedule },
+  );
+  await settle();
+  relay.openStream.emit("ready", {});
+  relay.openStream.emit(
+    "command",
+    setRangeCommand("retry-overlap", "delivery-1", "operation-overlap"),
+  );
+  await settle();
+  await clock.tick();
+  assert.equal(attempts, 2);
+  relay.openStream.close();
+  await settle();
+  relay.openStream.emit("ready", {});
+  await settle();
+  assert.equal(attempts, 2);
+  release();
+  await settle();
+  assert.equal(relay.posted.length, 1);
+  assert.equal(transport.retainedCount, 0);
+  assert.equal(executions, 1);
+});
+
+test("a replay during result retry cannot settle a newer delivery with an old ACK", async (t) => {
+  const relay = fakeRelay();
+  const clock = resultRetryClock();
+  const deliveries = [];
+  let executions = 0,
+    release;
+  relay.postResult = async (envelope) => {
+    deliveries.push(envelope.delivery_id);
+    if (deliveries.length === 1) throw new RelayError("temporary", 503, true);
+    if (deliveries.length === 2)
+      await new Promise((resolve) => {
+        release = resolve;
+      });
+    relay.posted.push(structuredClone(envelope));
+  };
+  const { transport } = startTransport(
+    t,
+    relay,
+    {
+      async dispatch(command) {
+        executions++;
+        return terminalResult(command);
+      },
+    },
+    { scheduleResultRetry: clock.schedule },
+  );
+  await settle();
+  relay.openStream.emit("command", readCommand("retry-replay", "delivery-1"));
+  await settle();
+  await clock.tick();
+  relay.openStream.emit("command", readCommand("retry-replay", "delivery-2"));
+  await settle();
+  assert.deepEqual(deliveries, ["delivery-1", "delivery-1"]);
+  release();
+  await settle();
+  assert.deepEqual(deliveries, ["delivery-1", "delivery-1", "delivery-2"]);
+  assert.equal(relay.posted.at(-1).delivery_id, "delivery-2");
+  assert.equal(executions, 1);
+  assert.equal(transport.retainedCount, 0);
+  assert.equal(clock.pending, 0);
+});
+
+test("a late retry ACK from a refused session cannot delete a new session result", async (t) => {
+  const relay = fakeRelay();
+  const clock = resultRetryClock();
+  let attempts = 0,
+    release;
+  relay.postResult = async (envelope) => {
+    attempts++;
+    if (attempts === 1 || attempts === 3 || attempts === 4)
+      throw new RelayError("temporary", 503, true);
+    if (attempts === 2)
+      await new Promise((resolve) => {
+        release = resolve;
+      });
+    relay.posted.push(structuredClone(envelope));
+  };
+  const { transport } = startTransport(
+    t,
+    relay,
+    {
+      async dispatch(command) {
+        return terminalResult(command);
+      },
+    },
+    { scheduleResultRetry: clock.schedule },
+  );
+  await settle();
+  relay.openStream.emit("command", readCommand("same-request", "old-delivery"));
+  await settle();
+  await clock.tick();
+  relay.rejectResume = true;
+  relay.openStream.close();
+  await settle();
+  assert.equal(transport.session, "session-2");
+  relay.openStream.emit("ready", {});
+  relay.openStream.emit("command", {
+    ...readCommand("same-request", "new-delivery"),
+    session: "session-2",
+  });
+  await settle();
+  assert.equal(transport.retainedCount, 1);
+  // The lost session's still-pending POST must not block the new retry worker.
+  assert.equal(clock.pending, 1);
+  await clock.tick();
+  assert.equal(attempts, 4);
+  assert.equal(transport.retainedCount, 1);
+  release();
+  await settle();
+  assert.equal(transport.retainedCount, 1);
+  assert.equal(clock.pending, 1);
+  await clock.tick();
+  assert.equal(relay.posted.at(-1).session, "session-2");
+  assert.equal(relay.posted.at(-1).delivery_id, "new-delivery");
+  assert.equal(transport.retainedCount, 0);
+});
+
 test("the transport registers, answers a command and acknowledges it", async (t) => {
   const relay = fakeRelay();
   const dispatched = [];
@@ -763,6 +1309,36 @@ test("the transport registers, answers a command and acknowledges it", async (t)
   assert.equal(relay.acknowledgements.length, 1);
   assert.equal(relay.acknowledgements[0].delivery_id, "delivery-1");
   assert.equal(transport.retainedCount, 0, "a durably posted result is released");
+});
+
+test("the transport is idle only without a running command or an undelivered result", async (t) => {
+  const relay = fakeRelay();
+  const clock = resultRetryClock();
+  let finish;
+  const { transport } = startTransport(
+    t,
+    relay,
+    {
+      dispatch: (command) =>
+        new Promise((resolve) => {
+          finish = () => resolve(terminalResult(command));
+        }),
+    },
+    { scheduleResultRetry: clock.schedule },
+  );
+  await settle();
+  relay.failResults = 1;
+  relay.openStream.emit("ready", {});
+  assert.equal(transport.isIdle, true);
+  relay.openStream.emit("command", setRangeCommand("idle", "delivery-1", "operation-idle"));
+  await settle();
+  assert.equal(transport.isIdle, false, "the command is still running");
+  finish();
+  await settle();
+  assert.equal(transport.retainedCount, 1);
+  assert.equal(transport.isIdle, false, "its result is not delivered yet");
+  await clock.tick();
+  assert.equal(transport.isIdle, true);
 });
 
 test("a lost mutation result is re-posted after reconnect without a second mutation", async (t) => {
@@ -813,6 +1389,167 @@ test("a lost mutation result is re-posted after reconnect without a second mutat
   assert.equal(relay.posted.length, 1, "the retained result is re-posted on reconnect");
   assert.equal(executions, 1, "reconnect must not re-execute the command");
   assert.equal(transport.retainedCount, 0);
+});
+
+test("re-pairing resumes the same session and retains an unacknowledged result", async (t) => {
+  const relay = fakeRelay();
+  const registrations = [];
+  const clients = ["old", "new"].map((credential) => ({
+    register: async (request) => {
+      registrations.push(credential);
+      const registered = await relay.register(request);
+      return request.resumeCredential ? { ...registered, session: "session-1" } : registered;
+    },
+    events: (...args) => relay.events(...args),
+    acknowledge: (...args) => relay.acknowledge(...args),
+    postResult: (...args) => relay.postResult(...args),
+  }));
+  let oldExecutions = 0;
+  let newExecutions = 0;
+  const result = (command) => ({
+    version: "1.0.0",
+    id: command.id,
+    session: command.session,
+    nonce: command.nonce,
+    delivery_id: command.delivery_id,
+    ok: true,
+    result: {},
+  });
+  const oldDispatcher = {
+    dispatch: async (command) => {
+      oldExecutions += 1;
+      return result(command);
+    },
+  };
+  const newDispatcher = {
+    dispatch: async (command) => {
+      newExecutions += 1;
+      return result(command);
+    },
+  };
+  const { transport } = startTransport(t, clients[0], oldDispatcher);
+  await settle();
+  const originalSession = transport.session;
+  relay.failResults = 1;
+  relay.openStream.emit("ready", {});
+  relay.openStream.emit("command", setRangeCommand("request-1", "delivery-1", "rotation-op"));
+  await settle();
+  assert.equal(transport.retainedCount, 1);
+
+  transport.updateConnection(clients[1], newDispatcher);
+  await settle();
+  assert.deepEqual(registrations, ["old", "new"]);
+  assert.equal(transport.session, originalSession);
+  assert.equal(relay.registrations[1].resumeCredential, "resume-v1.session-1.proof");
+  relay.openStream.emit("ready", {});
+  await settle();
+  assert.equal(relay.posted.length, 1);
+  assert.equal(relay.posted[0].id, "request-1");
+  assert.equal(transport.retainedCount, 0);
+  assert.equal(oldExecutions, 1, "the mutation is not executed again");
+
+  relay.openStream.emit("command", readCommand("request-2", "delivery-2"));
+  await settle();
+  assert.equal(newExecutions, 1, "subsequent commands use the new dispatcher");
+});
+
+test("re-pairing wakes a transport waiting in reconnect backoff", async (t) => {
+  const relay = fakeRelay();
+  const oldClient = {
+    ...relay,
+    register: async () => {
+      throw new Error("old credential rejected");
+    },
+  };
+  const dispatcher = { dispatch: async () => assert.fail("no command expected") };
+  const transport = new AddinTransport({
+    client: oldClient,
+    dispatcher,
+    identity: async () => ({ name: "model.xlsx", activeSheet: "Revenue" }),
+    newConnectionId: () => "addin-repaired",
+    sleep: async () => new Promise(() => {}),
+  });
+  const finished = transport.run();
+  t.after(async () => {
+    transport.stop();
+    await finished;
+  });
+  await settle();
+  assert.equal(relay.registrations.length, 0);
+
+  transport.updateConnection(relay, dispatcher);
+  await settle();
+  assert.equal(relay.registrations.length, 1);
+  assert.equal(transport.session, "session-1");
+});
+
+test("stop drains a started command and retains its result for the next generation", async (t) => {
+  const relay = fakeRelay();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let started = false;
+  const dispatcher = {
+    dispatch: async (command) => {
+      started = true;
+      await gate;
+      return {
+        version: "1.0.0",
+        id: command.id,
+        session: command.session,
+        nonce: command.nonce,
+        delivery_id: command.delivery_id,
+        operation_id: command.operation_id,
+        ok: true,
+        result: {},
+        mutation: {
+          outcome: "applied",
+          recovery: { state: "unavailable", reason: "fixture" },
+        },
+      };
+    },
+  };
+  const transport = new AddinTransport({
+    client: relay,
+    dispatcher,
+    identity: async () => ({ name: "model.xlsx", activeSheet: "Revenue" }),
+    newConnectionId: () => "addin-drain",
+    sleep: async () => new Promise(() => {}),
+  });
+  const firstRun = transport.run();
+  t.after(async () => {
+    await transport.stop();
+    relay.openStream?.close();
+  });
+  await settle();
+  relay.openStream.emit("ready", {});
+  relay.openStream.emit("command", setRangeCommand("request-drain", "delivery-drain", "op-drain"));
+  await settle();
+  assert.equal(started, true);
+
+  let drained = false;
+  const stopping = transport.stop().then(() => {
+    drained = true;
+  });
+  await settle();
+  assert.equal(drained, false, "stop waits for the already-started handler");
+  release();
+  await stopping;
+  await firstRun;
+  assert.equal(transport.retainedCount, 1);
+  assert.equal(relay.posted.length, 0, "the stopped generation does not post through old auth");
+
+  transport.updateConnection(relay, dispatcher);
+  const secondRun = transport.run();
+  await settle();
+  relay.openStream.emit("ready", {});
+  await settle();
+  assert.equal(relay.posted.length, 1);
+  assert.equal(relay.posted[0].id, "request-drain");
+  assert.equal(transport.retainedCount, 0);
+  await transport.stop();
+  await secondRun;
 });
 
 test("a replayed delivery rebinds the delivery id without touching Excel", async (t) => {

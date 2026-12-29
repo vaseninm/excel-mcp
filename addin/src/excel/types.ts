@@ -1,18 +1,21 @@
-/**
- * Narrow workbook adapter boundary adapted from BuWH/open-excel
- * src/lib/adapters/types.ts and src/lib/types/workbook.ts at
- * 5bd3d3e4d3fd62bd997992b2e0a4003ecfb595eb.
- */
-
+/** What the Excel layer accepts and returns. Transport and session fields stay outside. */
 import type { Format, ToolCopyRange, ToolRecalculate } from "../bridge/protocol.generated";
 
+type Matrix<Cell> = readonly (readonly Cell[])[];
+
 export type PrimitiveCellValue = string | number | boolean | null;
-export type ValueMatrix = readonly (readonly PrimitiveCellValue[])[];
-export type FormulaMatrix = readonly (readonly (string | null)[])[];
-export type NumberFormatMatrix = readonly (readonly string[])[];
+export type ValueMatrix = Matrix<PrimitiveCellValue>;
+/** null leaves that cell to the matching entry of the values matrix. */
+export type FormulaMatrix = Matrix<string | null>;
+export type NumberFormatMatrix = Matrix<string>;
 export type RangeInclude = "values" | "formulas" | "number_formats" | "formatting";
 
-/** Internal execution input; transport/session fields stay outside the adapter. */
+export interface RangeShape {
+  readonly address: string;
+  readonly rowCount: number;
+  readonly columnCount: number;
+}
+
 export interface SetRangeInput {
   readonly sheet: string;
   readonly range: string;
@@ -22,22 +25,20 @@ export interface SetRangeInput {
   readonly format?: Format;
 }
 
-export interface SetRangeResult {
+/** The exact worksheet and cells a recovery snapshot was taken from. */
+export interface SetRangeTarget {
+  readonly sheetId: string;
+  readonly address: string;
+}
+
+export interface SetRangeResult extends RangeShape {
   readonly workbook: string;
   readonly sheet: string;
   readonly sheetId: string;
-  readonly address: string;
-  readonly rowCount: number;
-  readonly columnCount: number;
   readonly valueCells: number;
   readonly formulaCells: number;
   readonly numberFormatCells: number;
-  readonly after: {
-    readonly address: string;
-    readonly rowCount: number;
-    readonly columnCount: number;
-    readonly values: ValueMatrix;
-  };
+  readonly after: RangeShape & { readonly values: ValueMatrix };
 }
 
 export interface CopyRangeInput {
@@ -255,14 +256,12 @@ export interface SelectionResult {
 }
 
 export interface WorkbookAdapter {
-  readonly kind: "office";
-  readonly label: string;
   getWorkbookContext(options: WorkbookContextOptions): Promise<WorkbookContextResult>;
   getSelection(): Promise<SelectionResult>;
   getRange(input: GetRangeInput): Promise<GetRangeResult>;
   scanFindRange(input: FindCellScanInput): Promise<FindCellScanResult>;
   inspectFormula(input: InspectFormulaInput): Promise<InspectFormulaResult>;
-  setRange(input: SetRangeInput): Promise<SetRangeResult>;
+  setRange(input: SetRangeInput, target?: SetRangeTarget): Promise<SetRangeResult>;
   copyRange(input: CopyRangeInput): Promise<CopyRangeResult>;
   recalculate(input: RecalculateInput): Promise<RecalculateResult>;
 }

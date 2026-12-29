@@ -31,13 +31,15 @@ const (
 var ErrInvalidRelayClientConfig = errors.New("invalid MCP relay client configuration")
 
 type RelayClientConfig struct {
-	Endpoint           string
-	BearerSecret       string
-	Authorizer         RequestAuthorizer
-	ClientConnectionID string
-	HTTPClient         *http.Client
-	Random             io.Reader
-	MaxResponseBytes   int64
+	Endpoint            string
+	BearerSecret        string
+	Authorizer          RequestAuthorizer
+	ClientConnectionID  string
+	ClientLabel         string
+	HTTPClient          *http.Client
+	Random              io.Reader
+	MaxResponseBytes    int64
+	ClientLeaseInterval time.Duration
 }
 
 // RequestAuthorizer applies a credential without exposing it to RelayClient.
@@ -55,13 +57,15 @@ func (authorizer *staticBearerAuthorizer) Authorize(request *http.Request) {
 // It intentionally owns no selected-workbook state; ClientConnection owns that
 // state for one stdio connection.
 type RelayClient struct {
-	endpoint           string
-	authorizer         RequestAuthorizer
-	clientConnectionID string
-	httpClient         *http.Client
-	randomMu           sync.Mutex
-	random             io.Reader
-	maxResponseBytes   int64
+	endpoint            string
+	authorizer          RequestAuthorizer
+	clientConnectionID  string
+	clientLabel         string
+	httpClient          *http.Client
+	randomMu            sync.Mutex
+	random              io.Reader
+	maxResponseBytes    int64
+	clientLeaseInterval time.Duration
 }
 
 func NewRelayClient(config RelayClientConfig) (*RelayClient, error) {
@@ -76,14 +80,19 @@ func NewRelayClient(config RelayClientConfig) (*RelayClient, error) {
 }
 
 type relayClientBase struct {
-	endpoint         string
-	authorizer       RequestAuthorizer
-	httpClient       *http.Client
-	random           io.Reader
-	maxResponseBytes int64
+	endpoint            string
+	authorizer          RequestAuthorizer
+	httpClient          *http.Client
+	random              io.Reader
+	maxResponseBytes    int64
+	clientLabel         string
+	clientLeaseInterval time.Duration
 }
 
 func prepareRelayClient(config RelayClientConfig) (*relayClientBase, error) {
+	if !relay.ValidClientLabel(config.ClientLabel) {
+		return nil, fmt.Errorf("%w: invalid informational client label", ErrInvalidRelayClientConfig)
+	}
 	endpoint, err := ValidateRelayEndpoint(config.Endpoint)
 	if err != nil {
 		return nil, err
@@ -103,6 +112,12 @@ func prepareRelayClient(config RelayClientConfig) (*relayClientBase, error) {
 	if config.MaxResponseBytes == 0 {
 		config.MaxResponseBytes = defaultRelayResponseLimit
 	}
+	if config.ClientLeaseInterval < 0 {
+		return nil, fmt.Errorf("%w: client lease interval cannot be negative", ErrInvalidRelayClientConfig)
+	}
+	if config.ClientLeaseInterval == 0 {
+		config.ClientLeaseInterval = relay.ClientLeaseTTL / 3
+	}
 	if config.Random == nil {
 		config.Random = rand.Reader
 	}
@@ -110,14 +125,42 @@ func prepareRelayClient(config RelayClientConfig) (*relayClientBase, error) {
 	return &relayClientBase{
 		endpoint: endpoint, authorizer: config.Authorizer, httpClient: httpClient,
 		random: config.Random, maxResponseBytes: config.MaxResponseBytes,
+		clientLabel: config.ClientLabel, clientLeaseInterval: config.ClientLeaseInterval,
 	}, nil
 }
 
 func (base *relayClientBase) client(clientConnectionID string) *RelayClient {
 	return &RelayClient{
 		endpoint: base.endpoint, authorizer: base.authorizer, clientConnectionID: clientConnectionID,
-		httpClient: base.httpClient, random: base.random, maxResponseBytes: base.maxResponseBytes,
+		clientLabel: base.clientLabel, httpClient: base.httpClient, random: base.random,
+		maxResponseBytes: base.maxResponseBytes, clientLeaseInterval: base.clientLeaseInterval,
 	}
+}
+
+func (client *RelayClient) applyClientMetadata(request *http.Request) {
+	request.Header.Set(relay.ClientIDHeader, client.clientConnectionID)
+	request.Header.Set(relay.ClientLabelHeader, client.clientLabel)
+}
+
+func (client *RelayClient) RenewLease(ctx context.Context) error {
+	if client == nil {
+		return ErrInvalidRelayClientConfig
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, client.endpoint+relay.ClientHeartbeatPath, nil)
+	if err != nil {
+		return err
+	}
+	client.authorizer.Authorize(request)
+	client.applyClientMetadata(request)
+	response, err := client.httpClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("relay client lease returned HTTP %d", response.StatusCode)
+	}
+	return nil
 }
 
 func (base *relayClientBase) register(ctx context.Context) (string, error) {
@@ -127,6 +170,9 @@ func (base *relayClientBase) register(ctx context.Context) (string, error) {
 	}
 	base.authorizer.Authorize(request)
 	request.Header.Set("Accept", "application/json")
+	if base.clientLabel != "" {
+		request.Header.Set(relay.ClientLabelHeader, base.clientLabel)
+	}
 	response, err := base.httpClient.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -196,7 +242,7 @@ func (client *RelayClient) Handler(tool string) (mcp.ToolHandler, error) {
 		arguments := append(json.RawMessage(nil), request.Params.Arguments...)
 		session, ok := explicitSession(arguments)
 		if !ok {
-			return mcpToolError("WORKBOOK_NOT_CONNECTED", "an explicit workbook session is required until this MCP connection selects one"), nil
+			return workbookNotSelectedError(), nil
 		}
 		return client.Submit(ctx, tool, relay.SessionID(session), arguments)
 	}, nil
@@ -222,13 +268,14 @@ func (client *RelayClient) ListWorkbooks(ctx context.Context) (*mcp.CallToolResu
 		return nil, fmt.Errorf("create relay session request: %w", err)
 	}
 	client.authorizer.Authorize(request)
+	client.applyClientMetadata(request)
 	request.Header.Set("Accept", "application/json")
 	response, err := client.httpClient.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return mcpToolError("WORKBOOK_NOT_CONNECTED", "the local Excel relay is unavailable"), nil
+		return relayUnavailableError(), nil
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -273,20 +320,21 @@ func (client *RelayClient) ListWorkbooks(ctx context.Context) (*mcp.CallToolResu
 // ValidateSession verifies that a workbook session is currently connected.
 func (client *RelayClient) ValidateSession(ctx context.Context, session relay.SessionID) (*mcp.CallToolResult, error) {
 	if client == nil || !mcpWireIdentifier(string(session)) {
-		return mcpToolError("WORKBOOK_NOT_CONNECTED", "a valid workbook session is required"), nil
+		return workbookUnknownError(), nil
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, client.endpoint+relay.SessionsPath+"/"+url.PathEscape(string(session)), nil)
 	if err != nil {
 		return nil, fmt.Errorf("create relay session validation request: %w", err)
 	}
 	client.authorizer.Authorize(request)
+	client.applyClientMetadata(request)
 	request.Header.Set("Accept", "application/json")
 	response, err := client.httpClient.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return mcpToolError("WORKBOOK_NOT_CONNECTED", "the local Excel relay is unavailable"), nil
+		return relayUnavailableError(), nil
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -328,13 +376,14 @@ func (client *RelayClient) OperationStatus(ctx context.Context, operationID rela
 		return nil, fmt.Errorf("create relay operation status request: %w", err)
 	}
 	client.authorizer.Authorize(request)
+	client.applyClientMetadata(request)
 	request.Header.Set("Accept", "application/json")
 	response, err := client.httpClient.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return mcpToolError("WORKBOOK_NOT_CONNECTED", "the local Excel relay is unavailable"), nil
+		return relayUnavailableError(), nil
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound {
@@ -372,7 +421,7 @@ func (client *RelayClient) Submit(ctx context.Context, tool string, session rela
 		return nil, err
 	}
 	if !addinTool(tool) || !mcpWireIdentifier(string(session)) {
-		return mcpToolError("WORKBOOK_NOT_CONNECTED", "the requested workbook session is invalid"), nil
+		return workbookUnknownError(), nil
 	}
 	if len(bytes.TrimSpace(arguments)) == 0 {
 		arguments = json.RawMessage(`{}`)
@@ -429,6 +478,7 @@ func (client *RelayClient) postCommand(ctx context.Context, payload []byte, expe
 		return nil, fmt.Errorf("create relay request: %w", err)
 	}
 	client.authorizer.Authorize(request)
+	client.applyClientMetadata(request)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	response, err := client.httpClient.Do(request)
@@ -436,10 +486,13 @@ func (client *RelayClient) postCommand(ctx context.Context, payload []byte, expe
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return mcpToolError("WORKBOOK_NOT_CONNECTED", "the local Excel relay is unavailable"), nil
+		return commandConnectionLostError(), nil
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		if response.StatusCode >= http.StatusInternalServerError && response.StatusCode != http.StatusGatewayTimeout {
+			return commandConnectionLostError(), nil
+		}
 		return relayHTTPError(response.StatusCode), nil
 	}
 	body, err := readBoundedResponse(response.Body, client.maxResponseBytes)
@@ -480,26 +533,46 @@ func (client *RelayClient) postCommand(ctx context.Context, payload []byte, expe
 func relayHTTPError(status int) *mcp.CallToolResult {
 	switch status {
 	case http.StatusNotFound:
-		return mcpToolError("WORKBOOK_NOT_CONNECTED", "the requested workbook session was not found")
+		return workbookUnknownError()
 	case http.StatusGone:
-		return mcpToolError("SESSION_DISCONNECTED", "the requested workbook session is disconnected")
+		return mcpToolErrorReason("SESSION_DISCONNECTED", "workbook_disconnected", "this workbook is no longer connected to Excel MCP. Call list_workbooks; if the workbook is not listed, ask the user to open it in Excel and choose Home → Add-ins → Excel MCP. Do not switch to another workbook without asking")
 	case http.StatusConflict:
 		return mcpToolError("OPERATION_ID_CONFLICT", "the relay rejected conflicting command correlation")
 	case http.StatusGatewayTimeout, http.StatusRequestTimeout:
-		return mcpToolError("TIMEOUT", "the Excel command timed out before a result was available")
+		return mcpToolError("TIMEOUT", "the Excel command timed out before a result was available. Before repeating a change, check its operation_id with get_operation_status")
 	default:
-		return mcpToolError("WORKBOOK_NOT_CONNECTED", "the local Excel relay is unavailable")
+		return relayUnavailableError()
 	}
 }
 
+// WORKBOOK_NOT_CONNECTED covers situations that need different next steps, so
+// each one carries a stable details.reason and says what to do about it.
+func relayUnavailableError() *mcp.CallToolResult {
+	return mcpToolErrorReason("WORKBOOK_NOT_CONNECTED", "relay_unavailable", "Excel MCP on this computer is not responding. This is not a problem with the workbook. After an update it can take about 30 seconds; if it persists, ask the user to open the Excel MCP app and press «Починить подключение»")
+}
+
+func commandConnectionLostError() *mcp.CallToolResult {
+	return mcpToolErrorReason("WORKBOOK_NOT_CONNECTED", "relay_unavailable", "Excel MCP on this computer did not answer this command. Before repeating a change, check its operation_id with get_operation_status, because it may have been applied. If the problem persists, ask the user to open the Excel MCP app and press «Починить подключение»")
+}
+
+func workbookNotSelectedError() *mcp.CallToolResult {
+	return mcpToolErrorReason("WORKBOOK_NOT_CONNECTED", "workbook_not_selected", "no workbook is selected. Call list_workbooks, then switch_workbook with the session of the workbook the user means, or pass session explicitly")
+}
+
+func workbookUnknownError() *mcp.CallToolResult {
+	return mcpToolErrorReason("WORKBOOK_NOT_CONNECTED", "workbook_unknown", "there is no connected workbook with this session. Call list_workbooks for current sessions; if the workbook is not listed, ask the user to open it in Excel and choose Home → Add-ins → Excel MCP")
+}
+
 func mcpToolError(code, message string) *mcp.CallToolResult {
-	structured := map[string]any{
-		"ok": false,
-		"error": map[string]any{
-			"code":    code,
-			"message": message,
-		},
+	return mcpToolErrorReason(code, "", message)
+}
+
+func mcpToolErrorReason(code, reason, message string) *mcp.CallToolResult {
+	failure := map[string]any{"code": code, "message": message}
+	if reason != "" {
+		failure["details"] = map[string]any{"reason": reason}
 	}
+	structured := map[string]any{"ok": false, "error": failure}
 	encoded, _ := json.Marshal(structured)
 	return &mcp.CallToolResult{
 		Content:           []mcp.Content{&mcp.TextContent{Text: string(encoded)}},

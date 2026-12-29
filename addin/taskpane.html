@@ -3,47 +3,138 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Локальная надстройка Excel Live MCP — подключение к локальному relay." />
-    <title>Excel Live MCP</title>
+    <meta name="description" content="Локальная надстройка Excel MCP — подключение к локальному relay." />
+    <title>Excel MCP</title>
+    <script data-excel-bootstrap>
+      // Capture once and remove the invitation before Office.js/other network
+      // initialization. Raw bytes exist only in this closure, never DOM/state.
+      (() => {
+        let value = "";
+        let state = "none";
+        try {
+          const fragment = window.location.hash;
+          if (fragment) {
+            const match = /^#bootstrap=(invite-v1\.[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])$/.exec(fragment);
+            state = match ? "invitation" : "invalid-launch";
+            value = match ? match[1] : "";
+            window.history.replaceState(null, "", window.location.pathname + window.location.search);
+            if (window.location.hash) { state = "history-blocked"; value = ""; }
+          }
+        } catch { state = "history-blocked"; value = ""; }
+        window.__excelLiveMcpTakeBootstrap = (receive) => {
+          delete window.__excelLiveMcpTakeBootstrap;
+          const captured = value;
+          value = "";
+          const capturedState = state;
+          state = "invalid-launch";
+          receive(capturedState, captured);
+        };
+      })();
+    </script>
+    <script>
+      // Office.js nulls these methods. Preserve the native references so URL
+      // fragments can be removed; no credentials are captured here.
+      window.__excelLiveMcpHistory = {
+        replaceState: window.history.replaceState,
+        pushState: window.history.pushState,
+      };
+    </script>
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/icons/excel-mcp-32.png" />
     <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+    <script>
+      window.history.replaceState = window.__excelLiveMcpHistory.replaceState;
+      window.history.pushState = window.__excelLiveMcpHistory.pushState;
+      delete window.__excelLiveMcpHistory;
+    </script>
   </head>
   <body>
-    <main class="taskpane" aria-labelledby="title">
-      <p class="eyebrow">Локальный мост к Excel</p>
-      <h1 id="title">Excel Live MCP</h1>
-      <p class="status" id="pairing-status" role="status">Не подключено</p>
-
-      <form class="pairing" id="pairing-form" autocomplete="off" novalidate>
-        <label class="pairing-label" for="pairing-secret">Pairing secret</label>
-        <input
-          class="pairing-input"
-          id="pairing-secret"
-          name="pairing-secret"
-          type="password"
-          inputmode="text"
-          autocomplete="off"
-          autocapitalize="off"
-          autocorrect="off"
-          spellcheck="false"
-          placeholder="pair-v1.…"
-          aria-describedby="pairing-help"
-        />
-        <div class="pairing-actions">
-          <button class="pairing-submit" id="pairing-submit" type="submit">Подключить</button>
-          <button class="pairing-forget" id="pairing-forget" type="button">Забыть</button>
+    <main class="taskpane" id="connection-pane" data-connection="waiting" aria-labelledby="title">
+      <header class="brand-header">
+        <h1 id="title"><img class="brand-icon" src="/assets/icons/excel-mcp-64.png" width="28" height="28" alt="" />Excel MCP</h1>
+        <button class="pane-hide" id="pane-hide" type="button" title="Свернуть панель. Связь с книгой останется." hidden>Свернуть</button>
+      </header>
+      <section class="connection-hero" aria-labelledby="connection-title">
+        <div class="mini-sheet">
+          <i aria-hidden="true"></i><i aria-hidden="true">A</i><i class="hot" aria-hidden="true">B</i><i aria-hidden="true">C</i>
+          <i aria-hidden="true">1</i><b></b><b></b><b></b>
+          <i class="hot" aria-hidden="true">2</i><b></b><b class="cell"><span id="workbook-name">Ваша книга</span></b><b></b>
+          <i aria-hidden="true">3</i><b></b><b></b><b></b>
         </div>
-      </form>
-
-      <p class="note" id="pairing-help">
-        Secret печатает команда <code>serve</code> при первом запуске. Он хранится только в этом
-        профиле Excel, не попадает в книгу и не передаётся никуда, кроме локального relay.
-      </p>
-      <p class="status" id="relay-status" role="status">Ожидание подключения.</p>
-      <p class="note">
-        Надстройка ничего не читает и не изменяет автоматически. После подключения она отвечает
-        на явные команды выбранного MCP-клиента; запись диапазона выполняется только с заранее
-        сохранённым снимком и проверяемым восстановлением.
-      </p>
+        <h2 id="connection-title" aria-live="polite">Подключим книгу</h2>
+        <p class="connection-code" id="connection-code" aria-live="polite" hidden></p>
+        <p class="connection-description" id="connection-description">Оставьте панель открытой и продолжите в приложении Excel MCP.</p>
+        <div class="pairing-actions" id="managed-actions" hidden>
+          <button id="managed-retry" type="button">Проверить связь</button>
+        </div>
+      </section>
+      <section class="block" id="activity" aria-live="polite" hidden>
+        <span id="activity-label"></span>
+        <strong id="activity-text"></strong>
+        <span id="activity-note"></span>
+        <button id="activity-done" type="button" hidden>Я проверил книгу</button>
+      </section>
+      <section class="block" id="copies" aria-live="polite" hidden>
+        <p id="copies-text"></p>
+        <button id="copies-remove" type="button">Удалить прежние значения…</button>
+        <div class="confirm" id="copies-confirm" hidden>
+          <p role="alert">Отменить уже сделанные изменения после этого не получится. Сами ячейки останутся как есть.</p>
+          <button class="danger" id="copies-yes" type="button">Удалить прежние значения</button>
+          <button id="copies-no" type="button">Оставить</button>
+        </div>
+      </section>
+      <footer class="pane-foot">
+        <section class="pane-help" id="pane-help" role="dialog" aria-label="Сообщить о проблеме" hidden>
+          <strong>Что-то не так?</strong>
+          <p>Файл .log сохраняет приложение Excel MCP на Mac: нажмите такого же жучка внизу его окна. Журнал этой панели можно скопировать здесь. В нём нет содержимого книги и ключей.</p>
+          <button id="pane-log-copy" type="button">Скопировать журнал панели</button>
+          <textarea id="pane-log" readonly rows="5" aria-label="Журнал панели" hidden></textarea>
+          <p class="status" id="relay-status" role="status">Ожидание подключения.</p>
+          <p class="status" id="pairing-status" role="status">Не подключено</p>
+          <p>
+            Панель ничего не читает и не изменяет автоматически: она выполняет команды помощника,
+            которому вы дали доступ. Помощник может прочитать всю книгу, включая скрытые листы, и передаёт
+            прочитанное своему ИИ-сервису. Перед удалением он должен спросить вас в своём чате; Excel MCP ваш
+            ответ не видит и не проверяет.
+          </p>
+          <div id="managed-profile" hidden>
+            <button id="managed-forget" type="button">Удалить ключ подключения…</button>
+            <div class="confirm" id="managed-forget-confirm" hidden>
+              <p role="alert">Ключ общий для всех книг в Excel на этом Mac. Без него ни одна книга не подключится. Чтобы вернуть связь, нужно будет подтвердить код в приложении Excel MCP.</p>
+              <button class="danger" id="managed-forget-yes" type="button">Удалить ключ</button>
+              <button id="managed-forget-no" type="button">Оставить</button>
+            </div>
+          </div>
+          <details id="advanced-pairing">
+            <summary>Ручное подключение для разработчика</summary>
+            <form class="pairing" id="pairing-form" autocomplete="off" novalidate>
+              <label for="pairing-secret">Pairing secret</label>
+              <input
+                class="pairing-input"
+                id="pairing-secret"
+                name="pairing-secret"
+                type="password"
+                inputmode="text"
+                autocomplete="off"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="pair-v1.…"
+                aria-describedby="pairing-help"
+              />
+              <button id="pairing-submit" type="submit">Подключить</button>
+              <button id="pairing-forget" type="button">Забыть</button>
+            </form>
+            <p id="pairing-help">
+              Owner secret показывает только явная команда <code>pairing show</code>. Он хранится только
+              в этом профиле Excel, не попадает в книгу и передаётся только локальному relay.
+            </p>
+          </details>
+        </section>
+        <button class="tool" id="book-disconnect" type="button" hidden>Отключить эту книгу</button>
+        <button class="tool bug" id="pane-bug" type="button" aria-label="Сообщить о проблеме" title="Сообщить о проблеме" aria-expanded="false" aria-controls="pane-help">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 9.5a4 4 0 0 1 8 0v5a4 4 0 0 1-8 0zM8.8 7.2 7 5M15.2 7.2 17 5M8 10.5H4.2M19.8 10.5H16M8 14.5H4.2M19.8 14.5H16M9 17.6 6.8 20M15 17.6l2.2 2.4M12 10v8" /></svg>
+        </button>
+      </footer>
     </main>
     <script type="module" src="/src/taskpane/main.ts"></script>
   </body>

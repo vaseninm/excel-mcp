@@ -12,6 +12,9 @@
     "typecheck": "node scripts/workspace.mjs typecheck",
     "build": "node scripts/workspace.mjs build",
     "crossbuild": "node scripts/workspace.mjs crossbuild",
+    "mac:package": "node scripts/package-macos.mjs",
+    "win:package": "node scripts/package-windows.mjs",
+    "mac:sign": "node scripts/sign-macos.mjs",
     "check": "node scripts/workspace.mjs check",
     "clean": "node scripts/workspace.mjs clean"
   }

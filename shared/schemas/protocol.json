@@ -106,6 +106,45 @@
       ],
       "description": "Authenticated relay-issued identity for one MCP stdio connection."
     },
+    "client_observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "client_connection_id": { "$ref": "#/$defs/identifier" },
+        "label": { "enum": ["", "codex", "claude-desktop", "claude-code", "gemini-cli", "antigravity", "setup-probe"] },
+        "lease_updated_at": { "type": "string", "maxLength": 40, "format": "date-time" },
+        "last_request_at": { "type": "string", "maxLength": 40, "format": "date-time" }
+      },
+      "required": ["client_connection_id", "label", "lease_updated_at"],
+      "description": "Authenticated bounded process lease with separate optional application-request activity. Labels convey no authority."
+    },
+    "client_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/version" },
+        "connections": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "$ref": "#/$defs/client_observation" }
+        }
+      },
+      "required": ["version", "connections"],
+      "description": "Bounded owner-authenticated in-memory process leases and request activity, not a selected-workbook registry."
+    },
+    "installation_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": { "$ref": "#/$defs/version" },
+        "installation_id": { "type": "string", "pattern": "^install-v1\\.[0-9a-f]{32}$" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "origin": { "type": "string", "maxLength": 64, "pattern": "^https://127\\.0\\.0\\.1:[0-9]{4,5}$" },
+        "process_id": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+      },
+      "required": ["version", "installation_id", "generation", "origin", "process_id"],
+      "description": "Owner-authenticated managed installation identity, not a workbook or client readiness claim."
+    },
     "session_registration": {
       "type": "object",
       "additionalProperties": false,

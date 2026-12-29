@@ -335,6 +335,10 @@ test("coordinator registers the exact round-tripped snapshot before exposing it"
     events.map(([kind]) => kind),
     ["store", "register"],
   );
+  assert.deepEqual(prepared.target, {
+    sheetId: stored.sheet_id,
+    address: stored.address,
+  });
   assert.deepEqual(events[1][1], {
     id: "request-1",
     session: "session-a",
@@ -405,7 +409,8 @@ test("coordinator rejects a host digest mismatch before mutation can begin", asy
   );
 });
 
-function fakeRecoveryExcel() {
+function fakeRecoveryExcel({ requireGeometrySync = false } = {}) {
+  const pendingGeometryLoads = [];
   const border = (style, color, weight) => ({ style, color, weight, load() {} });
   const cellFormat = (overrides = {}) => {
     const borderItems = {
@@ -441,6 +446,7 @@ function fakeRecoveryExcel() {
     recoveryRows: [],
     changedHandlers: [],
     deletedHandlers: [],
+    loadedProperties: [],
     target: {
       address: "Data!A1:B2",
       rowIndex: 0,
@@ -485,6 +491,13 @@ function fakeRecoveryExcel() {
       set visibility(value) {
         state.recoveryVisibility = value;
       },
+      delete() {
+        // Excel refuses to delete a very hidden worksheet.
+        if (state.recoveryVisibility === "VeryHidden" || state.protected)
+          throw new Error("InvalidOperation");
+        state.recoveryExists = false;
+        state.recoveryRows = [];
+      },
       getRange(address) {
         assert.equal(address, "A1");
         return {
@@ -527,18 +540,32 @@ function fakeRecoveryExcel() {
 
   function targetRange() {
     const target = state.target;
+    let geometryReady = !requireGeometrySync;
     const range = {
       address: target.address,
       rowIndex: target.rowIndex,
       columnIndex: target.columnIndex,
-      rowCount: target.values.length,
-      columnCount: target.values[0].length,
+      get rowCount() {
+        if (!geometryReady) throw new Error("rowCount read before load/context.sync");
+        return target.values.length;
+      },
+      get columnCount() {
+        if (!geometryReady) throw new Error("columnCount read before load/context.sync");
+        return target.values[0].length;
+      },
       values: structuredClone(target.values),
       formulas: structuredClone(target.formulas),
       valueTypes: structuredClone(target.valueTypes),
       hasSpill: target.hasSpill,
       savedAsArray: target.savedAsArray,
-      load() {},
+      load(properties) {
+        state.loadedProperties.push(properties);
+        if (properties.includes("rowCount") && properties.includes("columnCount")) {
+          pendingGeometryLoads.push(() => {
+            geometryReady = true;
+          });
+        }
+      },
       getSpecialCellsOrNullObject() {
         return loadable({
           isNullObject: target.formulaCells.length === 0,
@@ -671,7 +698,9 @@ function fakeRecoveryExcel() {
           },
         },
       },
-      async sync() {},
+      async sync() {
+        for (const completeLoad of pendingGeometryLoads.splice(0)) completeLoad();
+      },
     });
   return {
     state,
@@ -684,6 +713,48 @@ function fakeRecoveryExcel() {
     },
   };
 }
+
+test("Office recovery store loads range geometry before preparing formatting snapshot", async () => {
+  const excel = fakeRecoveryExcel({ requireGeometrySync: true });
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const captured = await store.captureAndStore("geometry-load-1", {
+    sheet: "Data",
+    range: "A1:B2",
+    values: [
+      [1, 2],
+      [3, 4],
+    ],
+    format: { fill: "#010203", row_height: 21, column_width: 50 },
+  });
+  assert.equal(captured.row_count, 2);
+  assert.equal(captured.column_count, 2);
+  assert.equal(captured.formatting?.length, 2);
+  assert.deepEqual(captured.row_heights, [17, 23]);
+  assert.deepEqual(captured.column_widths, [64, 91]);
+});
+
+test("recovery marker collision rejects snapshot before changing the target", async () => {
+  const excel = fakeRecoveryExcel();
+  excel.state.recoveryExists = true;
+  excel.state.recoveryRows = [["e2e-collision", "", "", "", "", ""]];
+  const originalValues = structuredClone(excel.state.target.values);
+  const originalFormulas = structuredClone(excel.state.target.formulas);
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  await assert.rejects(
+    () =>
+      store.captureAndStore("collision-1", {
+        sheet: "Data",
+        range: "A1:B2",
+        values: [
+          [1, 2],
+          [3, 4],
+        ],
+      }),
+    RestoreConflictError,
+  );
+  assert.deepEqual(excel.state.target.values, originalValues);
+  assert.deepEqual(excel.state.target.formulas, originalFormulas);
+});
 
 test("Office recovery store round-trips inert snapshot, baseline and exact restore", async () => {
   const excel = fakeRecoveryExcel();
@@ -746,6 +817,41 @@ test("Office recovery store round-trips inert snapshot, baseline and exact resto
     excel.state.recoveryRows.slice(1).some((row) => row[0] === "snapshot-1"),
     false,
   );
+});
+
+test("stored copies can be found and removed, but never a foreign or protected sheet", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  assert.equal(await store.hasCopies(), false);
+  await store.purge(); // Nothing to remove is not an error.
+  const input = {
+    sheet: "Data",
+    range: "A1:B2",
+    values: [
+      [1, 2],
+      [3, 4],
+    ],
+  };
+  const original = await store.captureAndStore("snapshot-1", input);
+  await store.captureBaseline("snapshot-1", original);
+  assert.equal(await store.hasCopies(), true);
+  excel.state.protected = true;
+  await assert.rejects(store.purge());
+  assert.equal(excel.state.recoveryVisibility, "VeryHidden");
+  assert.equal(await store.hasCopies(), true);
+  excel.state.protected = false;
+  const rows = excel.state.recoveryRows;
+  excel.state.recoveryRows = [["someone else's sheet"], ["data"]];
+  assert.equal(await store.hasCopies(), false);
+  await assert.rejects(store.purge());
+  assert.equal(excel.state.recoveryExists, true);
+  excel.state.recoveryRows = rows;
+  await store.purge();
+  assert.equal(excel.state.recoveryExists, false);
+  assert.equal(await store.hasCopies(), false);
+  await assert.rejects(store.restore("snapshot-1", await digestSnapshot(original)));
+  await store.captureAndStore("snapshot-2", input); // The next change is undoable again.
+  assert.equal(await store.hasCopies(), true);
 });
 
 test("recovery inventory timestamps snapshots and retains orphaned, legacy, and corrupt rows", async () => {
@@ -912,10 +1018,7 @@ test("rich formatting snapshot stores the complete requested footprint without c
     { edge: "top", style: "Continuous", color: "#445566", weight: "Thin" },
     { edge: "left", style: "Dash", color: "#778899", weight: "Medium" },
   ]);
-  assert.deepEqual(original.cells[0], [
-    { kind: "string", value: "=literal" },
-    { kind: "formula", formula: "=A1+1" },
-  ]);
+  assert.deepEqual(original.cells[0], [{ kind: "blank" }, { kind: "blank" }]);
   assert.equal("values" in original, false);
   assert.equal("formulas" in original, false);
 });
@@ -1532,4 +1635,124 @@ test("snapshot validation is read-only and does not create the recovery workshee
   });
   assert.equal(excel.state.recoveryExists, false);
   assert.deepEqual(excel.state.recoveryRows, []);
+});
+
+test("formula inspection distinguishes mixed ranges from unavailable metadata before storage", async () => {
+  for (const [hasSpill, savedAsArray, reason] of [
+    [null, false, "spill_or_array_formula"],
+    [false, null, "spill_or_array_formula"],
+    [undefined, false, "formula_state_unavailable"],
+    [false, undefined, "formula_state_unavailable"],
+    ["invalid", false, "formula_state_unavailable"],
+  ]) {
+    const excel = fakeRecoveryExcel();
+    excel.state.target.hasSpill = hasSpill;
+    excel.state.target.savedAsArray = savedAsArray;
+    const values = structuredClone(excel.state.target.values);
+    const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+    await assert.rejects(
+      () =>
+        store.captureAndStore("inspection", {
+          sheet: "Data",
+          range: "A1:B2",
+          values: [
+            [1, 2],
+            [3, 4],
+          ],
+        }),
+      (error) =>
+        error.reason === reason &&
+        error.details.address === "Data!A1:B2" &&
+        error.details.row_count === 2 &&
+        typeof error.details.has_spill === "string" &&
+        typeof error.details.saved_as_array === "string",
+    );
+    assert.equal(excel.state.recoveryExists, false);
+    assert.deepEqual(excel.state.target.values, values);
+  }
+});
+
+test("scalar SUMPRODUCT at B5 is snapshotted exactly and singleton null is diagnosed", async () => {
+  const excel = fakeRecoveryExcel();
+  Object.assign(excel.state.target, {
+    address: "Data!B5",
+    rowIndex: 4,
+    columnIndex: 1,
+    values: [[42]],
+    formulas: [['=SUMPRODUCT((ШР!$O$7:$O$218="Нет")*ШР!$I$7:$I$218*ШР!$L$7:$L$218)']],
+    valueTypes: [["Double"]],
+    numberFormat: [["0.00"]],
+    formulaCells: [[4, 1]],
+  });
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const input = {
+    sheet: "Data",
+    range: "B5",
+    formulas: [["=SUMPRODUCT(ШР!$R$7:$R$218,ШР!$L$7:$L$218)"]],
+  };
+  const snapshot = await store.captureAndStore("scalar-b5", input);
+  assert.deepEqual(snapshot.cells, [
+    [{ kind: "formula", formula: excel.state.target.formulas[0][0] }],
+  ]);
+  excel.state.target.savedAsArray = null;
+  await assert.rejects(
+    () => store.validateSnapshot(input),
+    (error) =>
+      error.reason === "formula_state_unavailable" &&
+      error.details.address === "Data!B5" &&
+      error.details.saved_as_array === "null",
+  );
+});
+
+test("format-only recovery ignores spill, array and value types without restoring contents", async () => {
+  for (const [hasSpill, savedAsArray] of [
+    [true, true],
+    [null, null],
+    [undefined, undefined],
+  ]) {
+    const excel = fakeRecoveryExcel();
+    excel.state.target.hasSpill = hasSpill;
+    excel.state.target.savedAsArray = savedAsArray;
+    excel.state.target.valueTypes[1][1] = "Error";
+    const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+    const snapshot = await store.captureAndStore("format-array", {
+      sheet: "Data",
+      range: "A1:B2",
+      format: { font: { bold: true } },
+    });
+    for (const row of excel.state.target.cellFormats) for (const cell of row) cell.font.bold = true;
+    await store.captureBaseline("format-array", snapshot);
+    excel.state.target.formulas[0][1] = "=SUMPRODUCT(A1:A2,B1:B2)";
+    const contents = structuredClone(excel.state.target.formulas);
+    await store.restore("format-array", await digestSnapshot(snapshot));
+    assert.equal(excel.state.target.cellFormats[0][0].font.bold, false);
+    assert.deepEqual(excel.state.target.formulas, contents);
+    assert.ok(
+      excel.state.loadedProperties.every(
+        (properties) =>
+          !/hasSpill|savedAsArray|values|formulas|valueTypes|numberFormat/.test(properties),
+      ),
+    );
+    assert.ok(snapshot.cells.flat().every((cell) => cell.kind === "blank"));
+  }
+});
+
+test("a new mixed baseline preserves the original snapshot and reports observed formula state", async () => {
+  const excel = fakeRecoveryExcel();
+  const store = new OfficeRecoveryStore({ run: excel.run, supportsApi: () => true });
+  const snapshot = await store.captureAndStore("baseline-mixed", {
+    sheet: "Data",
+    range: "A1:B2",
+    values: [
+      [1, 2],
+      [3, 4],
+    ],
+  });
+  const saved = structuredClone(excel.state.recoveryRows);
+  excel.state.target.savedAsArray = null;
+  await assert.rejects(
+    () => store.captureBaseline("baseline-mixed", snapshot),
+    (error) => error.reason === "spill_or_array_formula" && error.details.saved_as_array === "null",
+  );
+  assert.deepEqual(excel.state.recoveryRows, saved);
 });

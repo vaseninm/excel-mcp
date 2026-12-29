@@ -12,7 +12,8 @@ const {
 } = await loadBridgeModule("src/excel/handlers.ts");
 const { CursorExpiredError, CursorInvalidError } = await loadBridgeModule("src/excel/cursor.ts");
 const { Dispatcher, NormalizedError } = await loadBridgeModule("src/bridge/dispatcher.ts");
-const { ExcelObjectNotFoundError } = await loadBridgeModule("src/excel/errors.ts");
+const { ExcelObjectNotFoundError, ExcelSheetNotFoundError } =
+  await loadBridgeModule("src/excel/errors.ts");
 const { OfficeWorkbookAdapter } = await loadBridgeModule("src/excel/office-workbook-adapter.ts");
 const { createUnavailableObjectAdapters } = await loadBridgeModule("src/excel/objects.ts");
 
@@ -152,7 +153,10 @@ function fakeRecovery() {
       },
       async prepare(context, input) {
         calls.push(["prepare", context.operationId, context.connectionId, input]);
-        return prepared;
+        return {
+          ...prepared,
+          target: { sheetId: "sheet-data", address: input.range },
+        };
       },
       async captureBaseline(value) {
         calls.push(["baseline", value.snapshotId]);
@@ -276,6 +280,19 @@ test("read handler table exposes context, selection and targeted range reads", a
     ["selection"],
     ["range", { sheet: "Data", range: "A1:B2", include: ["values", "formulas"] }],
   ]);
+});
+
+test("get_range normalizes a missing worksheet after Office.js sync", async () => {
+  const fake = fakeAdapter();
+  fake.adapter.getRange = async () => {
+    throw new ExcelSheetNotFoundError("Deleted");
+  };
+  const handler = createReadHandlers(fake.adapter).get_range;
+  await assert.rejects(
+    () =>
+      handler({ args: { sheet: "Deleted", range: "A1" }, session: "session-a", tool: "get_range" }),
+    (error) => error?.code === "SHEET_NOT_FOUND" && /Deleted/.test(error.message),
+  );
 });
 
 test("inspect_formula handler delegates a cell and serializes capability metadata", async () => {
@@ -1300,6 +1317,119 @@ test("a failed write still captures the actual footprint baseline", async () => 
   assert.deepEqual(snapshots.calls.at(-1), ["baseline", "snapshot-1"]);
 });
 
+test("recovery-protected set_range passes the snapshot target into the actual write", async () => {
+  const calls = [];
+  const adapter = {
+    async setRange(input, target) {
+      calls.push({ input, target });
+      return {
+        workbook: "Book.xlsx",
+        sheet: "Archive",
+        sheetId: target.sheetId,
+        address: target.address,
+        rowCount: 1,
+        columnCount: 1,
+        valueCells: 1,
+        formulaCells: 0,
+        numberFormatCells: 0,
+        after: { address: target.address, rowCount: 1, columnCount: 1, values: [[99]] },
+      };
+    },
+  };
+  const prepared = {
+    snapshotId: "snapshot-stable",
+    snapshotDigest: "a".repeat(64),
+    footprintDigest: "b".repeat(64),
+    restoreToken: "restore-v1.payload.signature",
+    snapshot: { version: 1, sheet_id: "sheet-original", address: "A1" },
+    target: { sheetId: "sheet-original", address: "A1" },
+  };
+  const handler = createSetRangeHandler(adapter, {
+    async prepare() {
+      return prepared;
+    },
+    async captureBaseline(value) {
+      assert.equal(value, prepared);
+    },
+  });
+
+  const outcome = await handler({
+    args: { sheet: "Data", range: "A1", values: [[99]] },
+    operationId: "op-stable",
+    session: "session-a",
+    tool: "set_range",
+    requestId: "request-stable",
+    nonce: "nonce-stable",
+    deliveryId: "delivery-stable",
+    connectionId: "addin-1",
+  });
+
+  assert.deepEqual(calls, [
+    {
+      input: { sheet: "Data", range: "A1", values: [[99]] },
+      target: { sheetId: "sheet-original", address: "A1" },
+    },
+  ]);
+  assert.equal(outcome.result.sheet, "Archive");
+  assert.equal(outcome.result.sheet_id, "sheet-original");
+  assert.equal(outcome.mutation.recovery.state, "ready");
+});
+
+test("set_range never reports ready recovery when the adapter result target differs", async () => {
+  const prepared = {
+    snapshotId: "snapshot-stable",
+    snapshotDigest: "a".repeat(64),
+    footprintDigest: "b".repeat(64),
+    restoreToken: "restore-v1.payload.signature",
+    snapshot: { version: 1, sheet_id: "sheet-original", address: "A1" },
+    target: { sheetId: "sheet-original", address: "A1" },
+  };
+  const handler = createSetRangeHandler(
+    {
+      async setRange() {
+        return {
+          workbook: "Book.xlsx",
+          sheet: "Data",
+          sheetId: "sheet-replacement",
+          address: "A1",
+          rowCount: 1,
+          columnCount: 1,
+          valueCells: 1,
+          formulaCells: 0,
+          numberFormatCells: 0,
+          after: { address: "A1", rowCount: 1, columnCount: 1, values: [[99]] },
+        };
+      },
+    },
+    {
+      async prepare() {
+        return prepared;
+      },
+      async captureBaseline() {
+        assert.fail("a mismatched write target must not be registered as ready");
+      },
+    },
+  );
+
+  await assert.rejects(
+    () =>
+      handler({
+        args: { sheet: "Data", range: "A1", values: [[99]] },
+        operationId: "op-mismatch",
+        session: "session-a",
+        tool: "set_range",
+        requestId: "request-mismatch",
+        nonce: "nonce-mismatch",
+        deliveryId: "delivery-mismatch",
+        connectionId: "addin-1",
+      }),
+    (error) =>
+      error.mutationOutcome === "unknown" &&
+      error.recovery?.state === "blocked" &&
+      error.recovery?.reason === "target_identity_unverified",
+  );
+});
+
 test("a baseline capture failure reports the stable blocked-recovery reason", async () => {
   const fake = fakeAdapter();
   const handler = createSetRangeHandler(fake.adapter, {
@@ -1335,6 +1465,91 @@ test("a baseline capture failure reports the stable blocked-recovery reason", as
       error.recovery?.reason === "baseline_unverified",
   );
   assert.deepEqual(fake.calls, [["set", { sheet: "Data", range: "A1", values: [[1]] }]]);
+});
+
+test("unavailable formula metadata previews precisely and force executes once without recovery", async () => {
+  const fake = fakeAdapter();
+  const unsupported = Object.assign(
+    new Error(
+      "Excel formula state unavailable at Data!B5 (hasSpill=false, savedAsArray=unavailable:undefined)",
+    ),
+    {
+      code: "SNAPSHOT_STATE_UNSUPPORTED",
+      reason: "formula_state_unavailable",
+      details: { address: "Data!B5", has_spill: "false", saved_as_array: "unavailable:undefined" },
+    },
+  );
+  const handler = createSetRangeHandler(fake.adapter, {
+    async prepare() {
+      throw unsupported;
+    },
+    async captureBaseline() {
+      assert.fail("no snapshot exists");
+    },
+  });
+  const context = {
+    args: { sheet: "Data", range: "B5", formulas: [["=SUMPRODUCT(A1:A2,B1:B2)"]] },
+    operationId: "formula-state",
+    session: "session-a",
+    tool: "set_range",
+    requestId: "r-state",
+    nonce: "n-state",
+    deliveryId: "d-state",
+    connectionId: "addin-1",
+  };
+  const preview = await handler(context);
+  assert.equal(preview.result.requires_confirmation, true);
+  assert.equal(preview.result.restore_supported, false);
+  assert.match(preview.result.summary, /Data!B5.*hasSpill=false.*savedAsArray=unavailable/);
+  assert.equal(fake.calls.length, 0);
+  const outcome = await handler({ ...context, args: { ...context.args, force: true } });
+  assert.equal(fake.calls.length, 1);
+  assert.equal(outcome.result.restore_supported, false);
+  assert.equal("restore_token" in outcome.result, false);
+  assert.deepEqual(outcome.mutation, {
+    outcome: "applied",
+    recovery: { state: "unavailable", reason: "formula_state_unavailable" },
+  });
+});
+
+test("baseline formula diagnostics retain applied outcome and blocked recovery", async () => {
+  const fake = fakeAdapter();
+  const details = { address: "Data!A1", has_spill: "false", saved_as_array: "null" };
+  const handler = createSetRangeHandler(fake.adapter, {
+    async prepare() {
+      return {
+        snapshotId: "snapshot-1",
+        snapshotDigest: "a".repeat(64),
+        restoreToken: "restore-token",
+        snapshot: { version: 1 },
+      };
+    },
+    async captureBaseline() {
+      throw Object.assign(new Error("Formula state unavailable"), {
+        code: "SNAPSHOT_STATE_UNSUPPORTED",
+        reason: "formula_state_unavailable",
+        details,
+      });
+    },
+  });
+  await assert.rejects(
+    () =>
+      handler({
+        args: { sheet: "Data", range: "A1", values: [[1]] },
+        operationId: "baseline-state",
+        session: "session-a",
+        tool: "set_range",
+        requestId: "r",
+        nonce: "n",
+        deliveryId: "d",
+      }),
+    (error) =>
+      error.mutationOutcome === "applied" &&
+      error.recovery.state === "blocked" &&
+      error.details.phase === "baseline" &&
+      error.details.cause.observed === details,
+  );
+  assert.equal(fake.calls.length, 1);
 });
 
 test("test-only fault after values sync captures partial state before formatting", async () => {

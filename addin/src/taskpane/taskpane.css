@@ -1,93 +1,362 @@
 :root {
-  font-family: system-ui, sans-serif;
-  color: #25302e;
-  background: #f7f9f8;
+  color-scheme: light dark;
+  font:
+    13px / 1.55 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
   font-synthesis: none;
-  line-height: 1.5;
+  --bg: #fff;
+  --text: #1b211e;
+  --muted: #56605b;
+  --line: #dde2df;
+  --raised: #eef1ef;
+  --raised-hover: #e2e7e4;
+  --hover: #1b211e0b;
+  --head: #f3f5f4;
+  --hot: #d3eadb;
+  --frame: #107c41;
+  --bad: #a8261d;
+  --bad-line: #dfb0ab;
+  color: var(--text);
+  background: var(--bg);
 }
-
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1d1f1f;
+    --text: #eef0ef;
+    --muted: #aab0ad;
+    --line: #ffffff17;
+    --raised: #2e3131;
+    --raised-hover: #3a3e3d;
+    --hover: #ffffff0d;
+    --head: #2c3030;
+    --hot: #2c4a3a;
+    --frame: #5dbb85;
+    --bad: #f2aaa0;
+    --bad-line: #80504a;
+  }
+}
+* {
+  box-sizing: border-box;
+}
 body {
   margin: 0;
 }
-
+h1,
+h2,
+p {
+  margin: 0;
+}
 .taskpane {
+  display: flex;
+  flex-direction: column;
   max-width: 32rem;
-  padding: 1.5rem;
+  min-height: 100vh;
+  margin: auto;
+  padding: 0 20px;
 }
-
-.eyebrow {
-  margin: 0;
-  color: #536963;
-  font-size: 0.8rem;
+.brand-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
 }
-
 h1 {
-  margin: 0.5rem 0 1.5rem;
-  font-size: 1.6rem;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 500;
 }
-
-.status {
-  display: inline-block;
-  margin: 0;
-  padding: 0.35rem 0.7rem;
-  border: 1px solid #bdc9c4;
-  border-radius: 0.4rem;
-  background: #eaf0ed;
+.brand-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+button {
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+button:hover {
+  background: var(--raised-hover);
+}
+button:focus-visible,
+summary:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--frame);
+  outline-offset: 2px;
+}
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.danger {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--bad-line);
+  color: var(--bad);
   font-weight: 600;
 }
-
-.note {
-  color: #536963;
-  font-size: 0.9rem;
+.danger:hover {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--bad);
 }
-
-.status[data-status="paired"] {
-  border-color: #7fae96;
-  background: #e7f3ea;
+.pane-hide {
+  width: auto;
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 11px;
 }
-
-.status[data-status="error"] {
-  border-color: #c9948f;
-  background: #f6eae9;
+/* A piece of a sheet: the selection frame is the connection. */
+.mini-sheet {
+  display: grid;
+  grid-template: 20px 24px 36px 24px / 24px 1fr minmax(0, 176px) 1fr;
+  margin: 18px 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 11px;
 }
-
+.mini-sheet > * {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  font-style: normal;
+  font-weight: 400;
+}
+.mini-sheet > :nth-child(4n) {
+  border-right: 0;
+}
+.mini-sheet > :nth-child(n + 13) {
+  border-bottom: 0;
+}
+.mini-sheet i {
+  background: var(--head);
+  color: var(--muted);
+}
+.mini-sheet .cell {
+  position: relative;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.cell span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-connection="attention"] .cell {
+  color: var(--muted);
+}
+[data-connection="connected"] .hot,
+[data-connection="connecting"] .hot,
+[data-connection="waiting"] .hot {
+  background: var(--hot);
+  color: var(--text);
+}
+[data-connection="connected"] .cell,
+[data-connection="connecting"] .cell,
+[data-connection="waiting"] .cell {
+  border: 0;
+  font-weight: 600;
+}
+[data-connection="connected"] .cell {
+  box-shadow: inset 0 0 0 2px var(--frame);
+}
+[data-connection="connected"] .cell::after {
+  content: "";
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 7px;
+  height: 7px;
+  background: var(--frame);
+  box-shadow: 0 0 0 1.5px var(--bg);
+}
+[data-connection="connecting"] .cell,
+[data-connection="waiting"] .cell {
+  --dash: var(--frame) 60%, transparent 0;
+  background:
+    linear-gradient(90deg, var(--dash)) 0 0 / 10px 2px repeat-x,
+    linear-gradient(90deg, var(--dash)) 0 100% / 10px 2px repeat-x,
+    linear-gradient(var(--dash)) 0 0 / 2px 10px repeat-y,
+    linear-gradient(var(--dash)) 100% 0 / 2px 10px repeat-y;
+}
+[data-connection="connecting"] .cell {
+  animation: ants 0.7s linear infinite;
+}
+@keyframes ants {
+  to {
+    background-position:
+      10px 0,
+      -10px 100%,
+      0 -10px,
+      100% 10px;
+  }
+}
+.connection-hero {
+  padding-bottom: 18px;
+}
+h2 {
+  margin-bottom: 8px;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+}
+.connection-code {
+  margin: 0 0 8px;
+  font-size: 34px;
+  font-weight: 650;
+  line-height: 1.1;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+}
+.connection-description {
+  color: var(--muted);
+  font-size: 12px;
+}
+.pairing-actions {
+  margin-top: 16px;
+}
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.block strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.block button {
+  margin-top: 6px;
+}
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pane-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  margin: auto -20px 0;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+.tool {
+  width: auto;
+  min-height: 32px;
+  padding: 5px 9px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+.tool:hover,
+.tool[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+.bug {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-left: auto;
+  padding: 0;
+}
+.bug svg {
+  width: 19px;
+  height: 19px;
+}
+.pane-help {
+  position: absolute;
+  right: 12px;
+  bottom: calc(100% + 8px);
+  left: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: calc(100vh - 84px);
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: 0 8px 24px #0003;
+  color: var(--muted);
+  font-size: 12px;
+}
+.pane-help strong {
+  color: var(--text);
+  font-size: 13px;
+}
+.pane-help button {
+  flex: none;
+}
+.pane-help .status {
+  color: var(--text);
+}
+summary {
+  width: fit-content;
+  padding: 7px 0;
+  cursor: pointer;
+}
 .pairing {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
-  margin: 1.25rem 0 1rem;
+  gap: 8px;
+  margin: 8px 0;
 }
-
-.pairing-label {
-  font-size: 0.9rem;
-  font-weight: 600;
+.pairing-input,
+textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--head);
+  color: var(--text);
+  font:
+    12px ui-monospace,
+    monospace;
 }
-
-.pairing-input {
-  padding: 0.45rem 0.6rem;
-  border: 1px solid #bdc9c4;
-  border-radius: 0.4rem;
-  background: #fff;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.9rem;
+@media (pointer: coarse) {
+  button,
+  summary {
+    min-height: 44px;
+  }
+  .pairing-input {
+    font-size: 16px;
+  }
 }
-
-.pairing-actions {
-  display: flex;
-  gap: 0.5rem;
+@media (prefers-reduced-motion: reduce) {
+  [data-connection="connecting"] .cell {
+    animation: none;
+  }
 }
-
-.pairing-actions button {
-  padding: 0.4rem 0.9rem;
-  border: 1px solid #bdc9c4;
-  border-radius: 0.4rem;
-  background: #eaf0ed;
-  font: inherit;
-  font-size: 0.9rem;
-  cursor: pointer;
-}
-
-.pairing-submit {
-  border-color: #7fae96;
-  background: #dcece1;
+[hidden] {
+  display: none;
 }

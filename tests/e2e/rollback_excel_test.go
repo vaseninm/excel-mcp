@@ -48,6 +48,7 @@ func TestSetRangeRollbackSemantics(t *testing.T) {
 		"get_range",
 		"restore_operation",
 		"modify_sheet",
+		"execute_officejs",
 	} {
 		handler, handlerErr := connection.Handler(tool)
 		if handlerErr != nil {
@@ -94,6 +95,11 @@ func TestSetRangeRollbackSemantics(t *testing.T) {
 			"format": map[string]any{"row_height": 23, "column_width": 71},
 		})
 		before := readRollbackRange(t, client, session, sheet, "B10:H10")
+		assertJSONEqual(t, before.Formulas[0][:4], []any{"=A1", "=A1+1", "=$A$1+2", "=A$1+$A10"}, "seeded formulas")
+		crossSheet := before.Formulas[0][4]
+		if crossSheet != formula && crossSheet != "="+sourceSheet+"!$A$1" {
+			t.Fatalf("seeded cross-sheet formula = %#v", crossSheet)
+		}
 
 		token := setRangeAndToken(t, client, session, operationPrefix+"-overwrite-footprint", map[string]any{
 			"sheet":  sheet,
@@ -106,8 +112,9 @@ func TestSetRangeRollbackSemantics(t *testing.T) {
 
 		restoreRange(t, client, session, operationPrefix+"-restore-footprint", token)
 		restored := readRollbackRange(t, client, session, sheet, "B10:H10")
-		wantFormulas := [][]any{{"=A1", "=A1+1", "=$A$1+2", "=A$1+$A10", formula, "", ""}}
-		assertJSONEqual(t, restored.Formulas, wantFormulas, "restored exact formulas")
+		// Excel may remove unnecessary quotes around a simple sheet name when
+		// storing the seed. Restore must preserve what Excel actually stored.
+		assertJSONEqual(t, restored.Formulas, before.Formulas, "restored exact formulas")
 		if restored.Values[0][5] != "" || restored.Values[0][6] != "=text" {
 			t.Fatalf("restored blank/literal values = %#v, want blank and =text", restored.Values[0][5:])
 		}
@@ -139,14 +146,16 @@ func TestSetRangeRollbackSemantics(t *testing.T) {
 		setRangeAndToken(t, client, session, operationPrefix+"-seed-failure", map[string]any{
 			"sheet": sheet, "range": "B30", "values": []any{[]any{123}},
 		})
-		callTool(t, client, "modify_sheet", map[string]any{
-			"session": session, "operation_id": operationPrefix + "-delete-recovery", "action": "delete",
-			"name": recoveryWorksheetName, "force": true,
+		// Excel for Mac does not permit deleting a VeryHidden worksheet. Corrupt only
+		// the recovery marker through the integration-only, confirmed script path.
+		// Restore it before leaving this subtest so later snapshots remain usable.
+		markerScript := func(value string) string {
+			return fmt.Sprintf(`const sheet = context.workbook.worksheets.getItem(%q); sheet.getRange("A1").values = [[%q]]; return null;`, recoveryWorksheetName, value)
+		}
+		t.Cleanup(func() {
+			confirmedOfficeJs(t, client, session, operationPrefix+"-restore-recovery-marker", markerScript("excel-live-mcp:recovery:v1"))
 		})
-		callTool(t, client, "modify_sheet", map[string]any{
-			"session": session, "operation_id": operationPrefix + "-collide-recovery", "action": "create",
-			"name": recoveryWorksheetName, "activate": false,
-		})
+		confirmedOfficeJs(t, client, session, operationPrefix+"-collide-recovery", markerScript("e2e-collision"))
 		if code := callToolErrorCode(t, client, "set_range", map[string]any{
 			"session": session, "operation_id": operationPrefix + "-snapshot-failure", "sheet": sheet,
 			"range": "B30", "values": []any{[]any{456}},
@@ -155,10 +164,6 @@ func TestSetRangeRollbackSemantics(t *testing.T) {
 		}
 		unchanged := readRollbackRange(t, client, session, sheet, "B30")
 		assertJSONEqual(t, unchanged.Values, [][]any{{float64(123)}}, "target after snapshot failure")
-		callTool(t, client, "modify_sheet", map[string]any{
-			"session": session, "operation_id": operationPrefix + "-delete-collision", "action": "delete",
-			"name": recoveryWorksheetName, "force": true,
-		})
 	})
 
 	callTool(t, client, "modify_sheet", map[string]any{

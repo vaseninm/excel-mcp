@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"excel-mcp/internal/protocol"
 )
@@ -52,21 +53,27 @@ type ControlBackend interface {
 }
 
 type ControlHTTPConfig struct {
+	Installation     InstallationStatusSource
 	Backend          ControlBackend
 	BearerValidator  BearerValidator
 	MaxEnvelopeBytes int64
 	Random           io.Reader
+	Clock            func() time.Time
 }
 
 // ControlHTTPHandler serves authenticated host-facing session discovery and
 // explicit-target command submission endpoints.
 type ControlHTTPHandler struct {
+	installation     InstallationStatusSource
 	backend          ControlBackend
 	bearerValidator  BearerValidator
 	maxEnvelopeBytes int64
 	randomMu         sync.Mutex
 	random           io.Reader
 	mux              *http.ServeMux
+	clock            func() time.Time
+	observationsMu   sync.Mutex
+	observations     map[string]ClientObservation
 }
 
 func NewControlHTTPHandler(config ControlHTTPConfig) (*ControlHTTPHandler, error) {
@@ -82,14 +89,24 @@ func NewControlHTTPHandler(config ControlHTTPConfig) (*ControlHTTPHandler, error
 	if config.Random == nil {
 		config.Random = rand.Reader
 	}
+	if config.Clock == nil {
+		config.Clock = time.Now
+	}
 	handler := &ControlHTTPHandler{
+		installation:     config.Installation,
 		backend:          config.Backend,
 		bearerValidator:  config.BearerValidator,
 		maxEnvelopeBytes: config.MaxEnvelopeBytes,
 		random:           config.Random,
 		mux:              http.NewServeMux(),
+		clock:            config.Clock,
+		observations:     make(map[string]ClientObservation),
 	}
 	handler.mux.HandleFunc(ClientsPath, handler.registerClient)
+	handler.mux.HandleFunc(ClientHeartbeatPath, handler.renewClientLease)
+	handler.mux.HandleFunc(ClientStatusPath, handler.serveClientStatus)
+	handler.mux.HandleFunc(InstallationStatusPath, handler.serveInstallationStatus)
+	handler.mux.HandleFunc(WorkbooksPath, handler.serveWorkbooks)
 	handler.mux.HandleFunc(SessionsPath, handler.serveSessions)
 	handler.mux.HandleFunc(SessionsPath+"/", handler.serveSession)
 	handler.mux.HandleFunc(OperationsPath+"/", handler.serveOperation)
@@ -98,6 +115,7 @@ func NewControlHTTPHandler(config ControlHTTPConfig) (*ControlHTTPHandler, error
 }
 
 func (handler *ControlHTTPHandler) registerClient(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
 	if !authorizeBearer(response, request, handler.bearerValidator) {
 		return
 	}
@@ -109,27 +127,93 @@ func (handler *ControlHTTPHandler) registerClient(response http.ResponseWriter, 
 		http.Error(response, "client registration does not accept query parameters", http.StatusBadRequest)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(request.Body, 1))
-	if err != nil || len(body) != 0 {
+	labels := request.Header.Values(ClientLabelHeader)
+	label := request.Header.Get(ClientLabelHeader)
+	if len(labels) > 1 || !ValidClientLabel(label) {
+		http.Error(response, "invalid client label", http.StatusBadRequest)
+		return
+	}
+	if !emptyControlBody(request) {
 		http.Error(response, "client registration body must be empty", http.StatusBadRequest)
 		return
 	}
 	handler.randomMu.Lock()
 	var value [clientConnectionIdentifierBytes]byte
-	_, err = io.ReadFull(handler.random, value[:])
+	_, err := io.ReadFull(handler.random, value[:])
 	handler.randomMu.Unlock()
 	if err != nil {
 		writeControlError(response, ErrTransportUnavailable)
 		return
 	}
+	id := "client-" + base64.RawURLEncoding.EncodeToString(value[:])
+	if !handler.observeClient(id, label) {
+		writeControlError(response, ErrTransportUnavailable)
+		return
+	}
 	handler.writeJSON(response, map[string]any{
 		"version":              protocol.CurrentVersion,
-		"client_connection_id": "client-" + base64.RawURLEncoding.EncodeToString(value[:]),
+		"client_connection_id": id,
 	})
+}
+
+func emptyControlBody(request *http.Request) bool {
+	if request.Body == nil {
+		return true
+	}
+	body, err := io.ReadAll(io.LimitReader(request.Body, 1))
+	return err == nil && len(body) == 0
 }
 
 func (handler *ControlHTTPHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	handler.mux.ServeHTTP(response, request)
+}
+
+func (handler *ControlHTTPHandler) renewClientLease(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	if !authorizeBearer(response, request, handler.bearerValidator) {
+		return
+	}
+	if request.Method != http.MethodPost {
+		methodNotAllowed(response, http.MethodPost)
+		return
+	}
+	if request.URL.RawQuery != "" || !emptyControlBody(request) {
+		http.Error(response, "invalid client lease request", http.StatusBadRequest)
+		return
+	}
+	id, label, ok := clientMetadata(request, true)
+	if !ok || !handler.renewClient(id, label, false) {
+		http.Error(response, "invalid client metadata", http.StatusBadRequest)
+		return
+	}
+	response.WriteHeader(http.StatusNoContent)
+}
+
+func clientMetadata(request *http.Request, required bool) (string, string, bool) {
+	ids := request.Header.Values(ClientIDHeader)
+	labels := request.Header.Values(ClientLabelHeader)
+	if len(ids) == 0 && !required {
+		return "", "", true
+	}
+	id := request.Header.Get(ClientIDHeader)
+	label := request.Header.Get(ClientLabelHeader)
+	if len(ids) != 1 || len(labels) > 1 || !wireIdentifier(id) || !ValidClientLabel(label) {
+		return "", "", false
+	}
+	return id, label, true
+}
+
+func (handler *ControlHTTPHandler) observeApplicationRequest(response http.ResponseWriter, request *http.Request) bool {
+	id, label, ok := clientMetadata(request, false)
+	if !ok {
+		http.Error(response, "invalid client metadata", http.StatusBadRequest)
+		return false
+	}
+	if id != "" && !handler.renewClient(id, label, true) {
+		http.Error(response, "invalid client metadata", http.StatusBadRequest)
+		return false
+	}
+	return true
 }
 
 func (handler *ControlHTTPHandler) serveSessions(response http.ResponseWriter, request *http.Request) {
@@ -142,6 +226,9 @@ func (handler *ControlHTTPHandler) serveSessions(response http.ResponseWriter, r
 	}
 	if request.URL.RawQuery != "" {
 		http.Error(response, "session listing does not accept query parameters", http.StatusBadRequest)
+		return
+	}
+	if !handler.observeApplicationRequest(response, request) {
 		return
 	}
 	sessions, err := handler.backend.ListSessions(request.Context())
@@ -174,6 +261,9 @@ func (handler *ControlHTTPHandler) serveSession(response http.ResponseWriter, re
 		http.Error(response, "invalid session id", http.StatusBadRequest)
 		return
 	}
+	if !handler.observeApplicationRequest(response, request) {
+		return
+	}
 	session, err := handler.backend.ValidateSession(request.Context(), SessionID(identifier))
 	if err != nil {
 		writeControlError(response, err)
@@ -201,6 +291,9 @@ func (handler *ControlHTTPHandler) serveOperation(response http.ResponseWriter, 
 	identifier := strings.TrimPrefix(request.URL.Path, OperationsPath+"/")
 	if !wireIdentifier(identifier) || strings.Contains(identifier, "/") {
 		http.Error(response, "invalid operation id", http.StatusBadRequest)
+		return
+	}
+	if !handler.observeApplicationRequest(response, request) {
 		return
 	}
 	status, err := handler.backend.OperationStatus(request.Context(), OperationID(identifier))
@@ -248,6 +341,9 @@ func (handler *ControlHTTPHandler) acceptCommand(response http.ResponseWriter, r
 	submission, err := parseCommandSubmission(canonical)
 	if err != nil {
 		http.Error(response, "invalid relay command envelope", http.StatusBadRequest)
+		return
+	}
+	if !handler.observeApplicationRequest(response, request) {
 		return
 	}
 	result, err := handler.backend.SubmitCommand(request.Context(), submission)

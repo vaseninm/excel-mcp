@@ -474,3 +474,51 @@ test("chart adapter rejects unsafe, duplicate and unavailable operations before 
   );
   assert.equal(oldExcel.state.runs, 0);
 });
+
+test("Mac rejects Waterfall chart updates before Excel.run but still permits create", async () => {
+  const excel = fakeChartExcel({ charts: [existingChart()] });
+  const adapter = new OfficeChartObjectAdapter(
+    excel.run,
+    () => true,
+    () => true,
+  );
+  await assert.rejects(
+    () =>
+      adapter.execute({
+        objectType: "chart",
+        action: "update",
+        sheet: "Dashboard",
+        name: "RevenueTrend",
+        chartType: "waterfall",
+      }),
+    (error) => error.code === "API_NOT_SUPPORTED" && /Waterfall/.test(error.message),
+  );
+  assert.equal(excel.state.runs, 0);
+  assert.deepEqual(excel.state.charts, [existingChart()]);
+
+  const created = await adapter.execute({
+    objectType: "chart",
+    action: "create",
+    sheet: "Dashboard",
+    name: "WaterfallNative",
+    sourceRange: "Revenue!A1:B2",
+    chartType: "waterfall",
+  });
+  assert.equal(created.details.chart_type, "Waterfall");
+  assert.equal(excel.state.charts.length, 2);
+
+  const nonMac = fakeChartExcel({ charts: [existingChart()] });
+  const nonMacAdapter = new OfficeChartObjectAdapter(
+    nonMac.run,
+    () => true,
+    () => false,
+  );
+  const updated = await nonMacAdapter.execute({
+    objectType: "chart",
+    action: "update",
+    sheet: "Dashboard",
+    name: "RevenueTrend",
+    chartType: "waterfall",
+  });
+  assert.equal(updated.details.chart_type, "Waterfall");
+});

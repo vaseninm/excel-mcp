@@ -58,7 +58,7 @@ test("legacy characterization keeps nullish success fallback without changing fa
   }
 });
 
-test("legacy characterization propagates runtime and sync errors at donor boundaries", async () => {
+test("legacy characterization propagates runtime and sync errors without extra syncs", async () => {
   const runtimeFailure = new Error("runtime failed");
   const runtimeHarness = harness({ runtimeError: runtimeFailure });
   await assert.rejects(

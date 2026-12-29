@@ -168,26 +168,6 @@ func TestServeCommandValidatesArgumentsBeforeLoadingSecrets(t *testing.T) {
 	}
 }
 
-func TestServeCommandRequiresEmbeddedOrExplicitDevelopmentAssets(t *testing.T) {
-	var serveCalls int
-	deps := dependencies{
-		getenv:        func(string) string { return "must-not-be-read" },
-		userConfigDir: func() (string, error) { return t.TempDir(), nil },
-		loadKeyPair: func(string, string) (tls.Certificate, error) {
-			return tls.Certificate{}, nil
-		},
-		newServe: func(host.ServeConfig) (serveProcess, error) {
-			serveCalls++
-			return nil, errors.New("must not run")
-		},
-	}
-	var stderr bytes.Buffer
-	code := run(context.Background(), []string{"serve", "--tls-cert", "cert", "--tls-key", "key"}, &bytes.Buffer{}, &stderr, deps)
-	if code != 1 || serveCalls != 0 || !strings.Contains(stderr.String(), "production Add-in assets are not embedded") {
-		t.Fatalf("development serve without assets = code %d calls=%d stderr=%q", code, serveCalls, stderr.String())
-	}
-}
-
 func TestServeCommandRejectsSymlinkedAssets(t *testing.T) {
 	realAssets := filepath.Join(t.TempDir(), "real-assets")
 	if err := os.Mkdir(realAssets, 0o700); err != nil {
@@ -368,11 +348,11 @@ func TestMCPCommandLoadsCredentialAndRunsOnlyImplementedRegistry(t *testing.T) {
 	if credentialConfig.Directory != filepath.Join(state, "auth") || credentialConfig.ConfiguredSecret != "configured-secret" {
 		t.Fatalf("credential config = %+v", credentialConfig)
 	}
-	if len(serverConfig.Handlers) != 12 || serverConfig.Handlers["list_workbooks"] == nil || serverConfig.Handlers["switch_workbook"] == nil ||
+	if len(serverConfig.Handlers) != 13 || serverConfig.Handlers["list_workbooks"] == nil || serverConfig.Handlers["switch_workbook"] == nil ||
 		serverConfig.Handlers["get_operation_status"] == nil || serverConfig.Handlers["get_workbook_context"] == nil ||
 		serverConfig.Handlers["get_selection"] == nil || serverConfig.Handlers["get_range"] == nil ||
 		serverConfig.Handlers["find"] == nil || serverConfig.Handlers["inspect_formula"] == nil ||
-		serverConfig.Handlers["set_range"] == nil || serverConfig.Handlers["restore_operation"] == nil ||
+		serverConfig.Handlers["set_range"] == nil || serverConfig.Handlers["modify_sheet"] == nil || serverConfig.Handlers["restore_operation"] == nil ||
 		serverConfig.Handlers["delete_rows"] == nil || serverConfig.Handlers["set_data_validation"] == nil {
 		t.Fatalf("published handlers = %+v", serverConfig.Handlers)
 	}

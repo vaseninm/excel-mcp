@@ -205,12 +205,13 @@ func (subprocess *mcpTestSubprocess) close() error {
 	return subprocess.err
 }
 
-func connectMCPSubprocess(t *testing.T, endpoint, caFile, secret string) *mcpTestSubprocess {
+func connectMCPSubprocess(t *testing.T, endpoint, caFile, secret string, extraArguments ...string) *mcpTestSubprocess {
 	t.Helper()
 	arguments := []string{"-test.run=^TestMCPSubprocessHelper$", "--", "mcp", "--relay", endpoint, "--state-dir", t.TempDir()}
 	if caFile != "" {
 		arguments = append(arguments, "--tls-ca", caFile)
 	}
+	arguments = append(arguments, extraArguments...)
 	command := exec.Command(os.Args[0], arguments...)
 	command.Env = subprocessEnvironment(os.Environ(), map[string]string{
 		mcpSubprocessHelperEnvironment: "1",

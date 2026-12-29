@@ -34,6 +34,7 @@ var (
 	ErrInvalidKeyringConfig         = errors.New("invalid signing keyring configuration")
 	ErrKeyringStateMissing          = errors.New("signing keyring state missing")
 	ErrKeyringStateCorrupt          = errors.New("signing keyring state corrupt")
+	ErrKeyringStateExists           = errors.New("signing keyring already exists; fresh setup cannot adopt it")
 	ErrKeyringInsecurePermissions   = errors.New("signing keyring permissions are not owner-only")
 	ErrSigningKeyUnavailable        = errors.New("restore signing key unavailable")
 	ErrInvalidSignature             = errors.New("invalid restore signature")
@@ -126,7 +127,17 @@ func InitializeKeyring(config KeyringConfig) (*Keyring, error) {
 	return openKeyring(config, true, atomicCreateKeyringFile, atomicReplaceKeyringFile)
 }
 
+// Fresh-install-only creation refuses both a pre-existing signer and a
+// concurrent create winner. It never resets/adopts unknown signing authority.
+func InitializeFreshKeyring(config KeyringConfig) (*Keyring, error) {
+	return openKeyringMode(config, true, atomicCreateKeyringFile, atomicReplaceKeyringFile, true)
+}
+
 func openKeyring(config KeyringConfig, initialize bool, create keyringCreateFile, replace keyringReplaceFile) (*Keyring, error) {
+	return openKeyringMode(config, initialize, create, replace, false)
+}
+
+func openKeyringMode(config KeyringConfig, initialize bool, create keyringCreateFile, replace keyringReplaceFile, fresh bool) (*Keyring, error) {
 	directory := strings.TrimSpace(config.Directory)
 	if directory == "" || create == nil || replace == nil {
 		return nil, fmt.Errorf("%w: directory and persistence functions are required", ErrInvalidKeyringConfig)
@@ -143,6 +154,9 @@ func openKeyring(config KeyringConfig, initialize bool, create keyringCreateFile
 		return nil, err
 	}
 	if found {
+		if fresh {
+			return nil, ErrKeyringStateExists
+		}
 		return keyringFromState(path, config.Random, replace, state)
 	}
 	if !initialize {
@@ -169,6 +183,9 @@ func openKeyring(config KeyringConfig, initialize bool, create keyringCreateFile
 		return nil, fmt.Errorf("persist initial signing keyring: %w", err)
 	}
 	if !published {
+		if fresh {
+			return nil, ErrKeyringStateExists
+		}
 		winner, found, err := loadKeyringState(path)
 		if err != nil {
 			return nil, err

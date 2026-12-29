@@ -31,6 +31,7 @@ var (
 	ErrInvalidPairingSecret = errors.New("invalid pairing secret")
 	ErrPairingStateMissing  = errors.New("pairing state missing")
 	ErrPairingStateCorrupt  = errors.New("pairing state corrupt")
+	ErrPairingStateExists   = errors.New("pairing state already exists; fresh setup cannot adopt it")
 	ErrInsecurePermissions  = errors.New("pairing state permissions are not owner-only")
 )
 
@@ -81,6 +82,26 @@ type pairingWriteFile func(string, []byte, os.FileMode) (bool, error)
 // empty, it reuses pairing.json or creates it with a new 256-bit credential.
 func OpenPairing(config PairingConfig) (*Pairing, error) {
 	return openPairing(config, atomicWritePairingFile)
+}
+
+// Explicit fresh-install creation only. Existing/competing credentials are a
+// conflict, not a persisted winner to adopt. Legacy OpenPairing convergence and
+// existing-only managed startup semantics are unchanged.
+func InitializeFreshPairing(config PairingConfig) (*Pairing, error) {
+	return openPairingMode(config, atomicWritePairingFile, true)
+}
+
+// OpenExistingPairing supplies the inbound validator for managed startup.
+// Unlike legacy OpenPairing it cannot create a lost owner credential.
+func OpenExistingPairing(config PairingConfig) (*Pairing, error) {
+	credential, err := LoadPairingCredential(config)
+	if err != nil {
+		return nil, err
+	}
+	defer credential.Close()
+	credential.mu.RLock()
+	defer credential.mu.RUnlock()
+	return newPairing(string(credential.secret), credential.source), nil
 }
 
 // LoadPairingCredential loads configured or already-persisted pairing state.
@@ -171,8 +192,15 @@ func (*PairingCredential) String() string   { return "pairing credential [REDACT
 func (*PairingCredential) GoString() string { return "pairing credential [REDACTED]" }
 
 func openPairing(config PairingConfig, writeFile pairingWriteFile) (*Pairing, error) {
+	return openPairingMode(config, writeFile, false)
+}
+
+func openPairingMode(config PairingConfig, writeFile pairingWriteFile, fresh bool) (*Pairing, error) {
 	configured := strings.TrimSpace(config.ConfiguredSecret)
 	if configured != "" {
+		if fresh {
+			return nil, ErrInvalidPairingConfig
+		}
 		if !validPairingSecret(configured) {
 			return nil, ErrInvalidPairingSecret
 		}
@@ -196,6 +224,9 @@ func openPairing(config PairingConfig, writeFile pairingWriteFile) (*Pairing, er
 		return nil, err
 	}
 	if found {
+		if fresh {
+			return nil, ErrPairingStateExists
+		}
 		return newPairing(secret, PairingSourcePersisted), nil
 	}
 
@@ -212,6 +243,9 @@ func openPairing(config PairingConfig, writeFile pairingWriteFile) (*Pairing, er
 		return nil, fmt.Errorf("persist pairing state: %w", err)
 	}
 	if !published {
+		if fresh {
+			return nil, ErrPairingStateExists
+		}
 		winner, found, err := loadPairingSecret(path)
 		if err != nil {
 			return nil, err

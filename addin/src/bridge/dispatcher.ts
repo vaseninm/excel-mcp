@@ -52,7 +52,30 @@ export interface HandlerOutcome {
   };
 }
 
+/** What a pane may know about a command: its target, never its result data. */
+export type ObservedCommand = Pick<CommandContext, "tool" | "args" | "operationId">;
+
+/** Passive view of execution. It cannot delay, change or fail a command. */
+export interface DispatchObserver {
+  started(command: ObservedCommand): void;
+  settled(command: ObservedCommand, envelope: Record<string, unknown>): void;
+}
+
 export type CommandHandler = (context: CommandContext) => Promise<HandlerOutcome>;
+
+/** One serial execution lane shared by every connection generation for a workbook. */
+export class DispatchExecutionLane {
+  #queue: Promise<unknown> = Promise.resolve();
+
+  run<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.#queue.then(work, work);
+    this.#queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+}
 
 /** Exact UTF-8 size of the successful read envelope posted to the relay. */
 export function readSuccessEnvelopeByteLength(context: CommandContext, result: unknown): number {
@@ -112,14 +135,17 @@ interface CommandEnvelope {
 
 export class Dispatcher {
   readonly #handlers: ReadonlyMap<string, CommandHandler>;
-  /**
-   * Serializes execution. Mutations of one workbook must not interleave, and a
-   * single queue also keeps a read from observing a half-applied mutation.
-   */
-  #queue: Promise<unknown> = Promise.resolve();
+  readonly #executionLane: DispatchExecutionLane;
+  readonly #observer: DispatchObserver | null;
 
-  constructor(handlers: Readonly<Record<string, CommandHandler>>) {
+  constructor(
+    handlers: Readonly<Record<string, CommandHandler>>,
+    executionLane: DispatchExecutionLane = new DispatchExecutionLane(),
+    observer: DispatchObserver | null = null,
+  ) {
     this.#handlers = new Map(Object.entries(handlers));
+    this.#executionLane = executionLane;
+    this.#observer = observer;
   }
 
   get tools(): readonly string[] {
@@ -161,18 +187,7 @@ export class Dispatcher {
       );
     }
 
-    return this.#serialize(() => this.#execute(handler, envelope, transportContext));
-  }
-
-  /** Runs work after everything already queued, whatever its outcome. */
-  #serialize<T>(work: () => Promise<T>): Promise<T> {
-    const result = this.#queue.then(work, work);
-    // Keep the chain alive without turning a failure into an unhandled rejection.
-    this.#queue = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
+    return this.#executionLane.run(() => this.#execute(handler, envelope, transportContext));
   }
 
   async #execute(
@@ -190,13 +205,24 @@ export class Dispatcher {
       ...(transportContext === undefined ? {} : { connectionId: transportContext.connectionId }),
       ...(envelope.operation_id === undefined ? {} : { operationId: envelope.operation_id }),
     };
-    let outcome: HandlerOutcome;
+    this.#observe((observer) => observer.started(context));
+    let result: Record<string, unknown>;
     try {
-      outcome = await handler(context);
+      result = this.#success(envelope, await handler(context));
     } catch (error) {
-      return this.#fromThrown(envelope, error);
+      result = this.#fromThrown(envelope, error);
     }
-    return this.#success(envelope, outcome);
+    this.#observe((observer) => observer.settled(context, result));
+    return result;
+  }
+
+  #observe(notify: (observer: DispatchObserver) => void): void {
+    if (!this.#observer) return;
+    try {
+      notify(this.#observer);
+    } catch {
+      // The display is optional; a command result is not.
+    }
   }
 
   #success(envelope: CommandEnvelope, outcome: HandlerOutcome): Record<string, unknown> {

@@ -18,7 +18,7 @@ import {
 import { parseRangeAddress } from "./a1";
 import { prepareRangeFormatting } from "./formatting";
 import { ExcelAdapterCapabilityError, ExcelAdapterInputError } from "./office-workbook-adapter";
-import type { PrimitiveCellValue, SetRangeInput } from "./types";
+import type { PrimitiveCellValue, SetRangeInput, SetRangeTarget } from "./types";
 
 const recoverySheetName = "_xlmcp_recovery_v1";
 const recoveryMarker = "excel-live-mcp:recovery:v1";
@@ -117,6 +117,7 @@ export class RestoreConflictError extends Error {
 
 export type UnsupportedSnapshotStateReason =
   | "spill_or_array_formula"
+  | "formula_state_unavailable"
   | "merged_range"
   | "unsupported_value_type";
 
@@ -128,12 +129,48 @@ export type UnsupportedSnapshotStateReason =
 export class UnsupportedSnapshotStateError extends Error {
   readonly code = "SNAPSHOT_STATE_UNSUPPORTED";
   readonly reason: UnsupportedSnapshotStateReason;
+  readonly details?: Readonly<Record<string, unknown>>;
 
-  constructor(reason: UnsupportedSnapshotStateReason, message: string) {
+  constructor(
+    reason: UnsupportedSnapshotStateReason,
+    message: string,
+    details?: Readonly<Record<string, unknown>>,
+  ) {
     super(message);
     this.name = "UnsupportedSnapshotStateError";
     this.reason = reason;
+    this.details = details;
   }
+}
+
+function requireScalarFormulaState(range: Excel.Range): void {
+  // Office.js types declare boolean, but the documented aggregate is tri-state.
+  const hasSpill: unknown = range.hasSpill;
+  const savedAsArray: unknown = range.savedAsArray;
+  if (hasSpill === false && savedAsArray === false) return;
+  const state = (value: unknown): string =>
+    value === null
+      ? "null"
+      : typeof value === "boolean"
+        ? String(value)
+        : `unavailable:${typeof value}`;
+  const details = {
+    address: range.address,
+    row_count: range.rowCount,
+    column_count: range.columnCount,
+    has_spill: state(hasSpill),
+    saved_as_array: state(savedAsArray),
+  };
+  const mixedRange = range.rowCount * range.columnCount > 1;
+  const containsArray =
+    hasSpill === true ||
+    savedAsArray === true ||
+    (mixedRange && (hasSpill === null || savedAsArray === null));
+  throw new UnsupportedSnapshotStateError(
+    containsArray ? "spill_or_array_formula" : "formula_state_unavailable",
+    `${containsArray ? "Spill or array formulas are outside the rollback boundary" : "Excel did not return reliable formula state"} at ${range.address} (hasSpill=${details.has_spill}, savedAsArray=${details.saved_as_array})`,
+    details,
+  );
 }
 
 export interface RestoreResult {
@@ -163,6 +200,8 @@ export interface PreparedSetRangeRecovery {
   readonly footprintDigest: string;
   readonly restoreToken: string;
   readonly snapshot: SetRangeSnapshot;
+  /** The exact worksheet/range captured before the host registration wait. */
+  readonly target: SetRangeTarget;
   readonly correlation: Omit<
     RecoveryBaselineRequest,
     "snapshotId" | "snapshotDigest" | "footprintDigest" | "baseline"
@@ -377,6 +416,7 @@ export class SetRangeRecoveryCoordinator implements SetRangeRecovery {
       footprintDigest: registration.footprint_digest,
       restoreToken: registration.restore_token,
       snapshot,
+      target: { sheetId: snapshot.sheet_id, address: snapshot.address },
       correlation: {
         id: context.requestId,
         session: context.session,
@@ -575,35 +615,30 @@ export class OfficeRecoveryStore {
       const worksheet = context.workbook.worksheets.getItem(sheetNameOrId);
       const range = worksheet.getRange(address);
       if (
-        typeof range.getSpecialCellsOrNullObject !== "function" ||
+        (footprint.contents && typeof range.getSpecialCellsOrNullObject !== "function") ||
         typeof range.getMergedAreasOrNullObject !== "function"
       ) {
         throw new ExcelAdapterCapabilityError(
           "Safe set_range rollback requires formula and merged-area inspection",
         );
       }
-      const formulaAreas = range.getSpecialCellsOrNullObject("Formulas");
+      const formulaAreas = footprint.contents
+        ? range.getSpecialCellsOrNullObject("Formulas")
+        : undefined;
       const mergedAreas = range.getMergedAreasOrNullObject();
-      const loadedFormatting = loadSnapshotFormatting(range, footprint);
       worksheet.load("id");
       range.load(
-        "address,rowIndex,columnIndex,rowCount,columnCount,values,formulas,valueTypes,numberFormat,hasSpill,savedAsArray",
+        [
+          "address,rowIndex,columnIndex,rowCount,columnCount",
+          ...(footprint.contents ? ["values,formulas,valueTypes,hasSpill,savedAsArray"] : []),
+          ...(footprint.number_format ? ["numberFormat"] : []),
+        ].join(","),
       );
-      formulaAreas.load("isNullObject");
+      formulaAreas?.load("isNullObject");
       mergedAreas.load("isNullObject");
       await context.sync();
 
-      if (range.hasSpill === true || range.savedAsArray === true) {
-        throw new UnsupportedSnapshotStateError(
-          "spill_or_array_formula",
-          "Spill and legacy array formulas are outside the minimal rollback boundary",
-        );
-      }
-      if (range.hasSpill !== false || range.savedAsArray !== false) {
-        throw new ExcelAdapterCapabilityError(
-          "Excel did not return reliable spill and array-formula state",
-        );
-      }
+      if (footprint.contents) requireScalarFormulaState(range);
       if (!mergedAreas.isNullObject) {
         throw new UnsupportedSnapshotStateError(
           "merged_range",
@@ -611,12 +646,22 @@ export class OfficeRecoveryStore {
         );
       }
 
+      const loadedFormatting = loadSnapshotFormatting(range, footprint);
       let formulaRanges: readonly Excel.Range[] = [];
-      if (!formulaAreas.isNullObject) {
+      if (formulaAreas && !formulaAreas.isNullObject) {
         formulaAreas.areas.load(
           "items/rowIndex,items/columnIndex,items/rowCount,items/columnCount",
         );
+      }
+      if (
+        loadedFormatting.cells !== undefined ||
+        loadedFormatting.rowFormats !== undefined ||
+        loadedFormatting.columnFormats !== undefined ||
+        (formulaAreas && !formulaAreas.isNullObject)
+      ) {
         await context.sync();
+      }
+      if (formulaAreas && !formulaAreas.isNullObject) {
         formulaRanges = formulaAreas.areas.items;
       }
       return snapshotFromLoadedRange(
@@ -756,6 +801,51 @@ export class OfficeRecoveryStore {
         }
       }
       await context.sync();
+    });
+  }
+
+  /** Whether this workbook file carries previous values of changed cells. */
+  async hasCopies(): Promise<boolean> {
+    return this.#run(async (context) => {
+      const sheet = context.workbook.worksheets.getItemOrNullObject(recoverySheetName);
+      sheet.load("isNullObject");
+      await context.sync();
+      if (sheet.isNullObject) return false;
+      const marker = sheet.getRange("A1");
+      marker.load("values");
+      const used = sheet.getUsedRangeOrNullObject(true);
+      used.load("isNullObject,rowCount");
+      await context.sync();
+      return marker.values[0]?.[0] === recoveryMarker && !used.isNullObject && used.rowCount > 1;
+    });
+  }
+
+  /**
+   * Remove every stored copy with its own worksheet. The user asks for this
+   * explicitly: earlier changes cannot be undone afterwards.
+   */
+  async purge(): Promise<void> {
+    await this.#run(async (context) => {
+      const sheet = context.workbook.worksheets.getItemOrNullObject(recoverySheetName);
+      sheet.load("isNullObject");
+      await context.sync();
+      if (sheet.isNullObject) return;
+      const marker = sheet.getRange("A1");
+      marker.load("values");
+      await context.sync();
+      if (marker.values[0]?.[0] !== recoveryMarker) {
+        throw new RestoreConflictError("The recovery worksheet name is already in use");
+      }
+      try {
+        // Excel refuses to delete a very hidden worksheet.
+        sheet.visibility = "Hidden" as Excel.SheetVisibility;
+        sheet.delete();
+        await context.sync();
+      } catch (error) {
+        sheet.visibility = "VeryHidden" as Excel.SheetVisibility;
+        await context.sync().catch(() => undefined);
+        throw error;
+      }
     });
   }
 
@@ -918,13 +1008,16 @@ export function snapshotFromLoadedRange(
     ...(options?.geometryRevision === undefined
       ? {}
       : { geometry_revision: options.geometryRevision }),
-    cells: typedCells(range, formulaRanges),
-    number_formats: stringMatrix(
-      "numberFormat",
-      range.numberFormat,
-      range.rowCount,
-      range.columnCount,
-    ),
+    cells: footprint.contents
+      ? typedCells(range, formulaRanges)
+      : Array.from({ length: range.rowCount }, () =>
+          Array.from({ length: range.columnCount }, () => ({ kind: "blank" as const })),
+        ),
+    number_formats: footprint.number_format
+      ? stringMatrix("numberFormat", range.numberFormat, range.rowCount, range.columnCount)
+      : Array.from({ length: range.rowCount }, () =>
+          Array.from({ length: range.columnCount }, () => "General"),
+        ),
     ...(formatting === undefined ? {} : { formatting }),
     ...(rowHeights === undefined ? {} : { row_heights: rowHeights }),
     ...(columnWidths === undefined ? {} : { column_widths: columnWidths }),

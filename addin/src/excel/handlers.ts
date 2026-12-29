@@ -307,7 +307,7 @@ export function createSetRangeHandler(
 
     let result: Awaited<ReturnType<WorkbookAdapter["setRange"]>>;
     try {
-      result = await adapter.setRange(input);
+      result = await adapter.setRange(input, prepared.target);
     } catch (writeError) {
       try {
         await recovery.captureBaseline(prepared);
@@ -316,7 +316,11 @@ export function createSetRangeHandler(
           "OFFICEJS_ERROR",
           "The write failed and its recovery baseline could not be verified",
           {
-            details: { write: describe(writeError), baseline: describe(baselineError) },
+            details: {
+              phase: "write_and_baseline",
+              write: describe(writeError),
+              baseline: recoveryFailureDetails(baselineError),
+            },
             mutationOutcome: "unknown",
             recovery: {
               state: "blocked",
@@ -334,6 +338,29 @@ export function createSetRangeHandler(
       });
     }
 
+    if (
+      prepared.target !== undefined &&
+      (result.sheetId !== prepared.target.sheetId || result.address !== prepared.target.address)
+    ) {
+      throw new NormalizedError(
+        "OFFICEJS_ERROR",
+        "The write result did not prove the prepared recovery target",
+        {
+          details: {
+            expected: prepared.target,
+            observed: { sheetId: result.sheetId, address: result.address },
+          },
+          mutationOutcome: "unknown",
+          recovery: {
+            state: "blocked",
+            snapshot_id: prepared.snapshotId,
+            restore_token: prepared.restoreToken,
+            reason: "target_identity_unverified",
+          },
+        },
+      );
+    }
+
     try {
       await recovery.captureBaseline(prepared);
     } catch (error) {
@@ -341,7 +368,7 @@ export function createSetRangeHandler(
         "OFFICEJS_ERROR",
         "The write succeeded but baseline capture failed",
         {
-          details: describe(error),
+          details: { phase: "baseline", cause: recoveryFailureDetails(error) },
           mutationOutcome: "applied",
           recovery: {
             state: "blocked",
@@ -400,7 +427,7 @@ async function executeSetRangeWithoutRecovery(
     sheet_id: result.sheetId,
     scope: "range",
     affected_range: result.address,
-    summary: `${setRangeSummary(result, input.format !== undefined)}; rollback unavailable`,
+    summary: `${setRangeSummary(result, input.format !== undefined)}; rollback unavailable: ${limitation.message}`,
     restore_supported: false,
     after: {
       address: result.after.address,
@@ -427,6 +454,12 @@ function previewSetRangeSummary(
 ): string {
   const base = `Overwrite ${cellCount} cells in ${sheet}!${address}`;
   return limitation === undefined ? base : `${base}; rollback unavailable: ${limitation.message}`;
+}
+
+function recoveryFailureDetails(error: unknown): unknown {
+  return isUnsupportedSnapshotState(error)
+    ? { reason: error.reason, message: error.message, observed: error.details }
+    : describe(error);
 }
 
 function snapshotValidationFailure(error: unknown): NormalizedError {
@@ -1443,6 +1476,9 @@ async function readOutcome(result: Promise<unknown>): Promise<{ readonly result:
   try {
     return { result: await result };
   } catch (error) {
+    if (hasErrorCode(error, "SHEET_NOT_FOUND")) {
+      throw new NormalizedError(error.code, error.message);
+    }
     if (error instanceof ExcelAdapterInputError || error instanceof A1AddressError) {
       throw new NormalizedError("INVALID_ARGUMENTS", error.message);
     }

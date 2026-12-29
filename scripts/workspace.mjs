@@ -37,7 +37,7 @@ export function cleanBuildOutputs(root = workspaceRoot) {
   }
 }
 
-function goEnvironment() {
+export function goEnvironment() {
   const cache = join(workspaceRoot, ".cache", "go-build");
   const modules = join(workspaceRoot, ".cache", "go-mod");
   mkdirSync(cache, { recursive: true });
@@ -78,8 +78,9 @@ const actions = {
     addin("ci", "--no-audit", "--no-fund");
   },
   test() {
-    run(process.execPath, ["--test", "scripts/workspace.test.mjs"]);
-    go("test", "./...");
+    run(process.execPath, ["--test", "scripts/workspace.test.mjs", "scripts/package-windows.test.mjs"]);
+    // internal/setup alone needs more than the default ten minutes.
+    go("test", "-timeout", "40m", "./...");
     addin("run", "test");
   },
   lint() {

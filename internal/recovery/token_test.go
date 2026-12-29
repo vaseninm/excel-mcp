@@ -52,7 +52,16 @@ func TestSetRangeTokenRejectsTamperingAndUnavailableKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tampered := Token(string(token)[:len(token)-1] + "A")
+	// Both suffixes are canonical base64url for a SHA-256 MAC. Never leave
+	// the signature unchanged when its original suffix is already A.
+	replacement := "A"
+	if token[len(token)-1] == 'A' {
+		replacement = "E"
+	}
+	tampered := Token(string(token)[:len(token)-1] + replacement)
+	if tampered == token {
+		t.Fatal("tampering fixture did not change the token")
+	}
 	if _, err := issuer.Verify(tampered); !errors.Is(err, auth.ErrInvalidSignature) && !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("tampered token error = %v", err)
 	}
@@ -135,7 +144,16 @@ func TestBaselineAttestationRoundTripAndTamperDetection(t *testing.T) {
 	if strings.Contains(attestation.String(), string(attestation)) || strings.Contains(attestation.GoString(), string(attestation)) {
 		t.Fatal("attestation formatting exposed the opaque value")
 	}
-	tampered := BaselineAttestation(string(attestation)[:len(attestation)-1] + "A")
+	// Both suffixes are canonical base64url for a SHA-256 MAC. The fixture
+	// must change the signature even when its original suffix is already A.
+	replacement := "A"
+	if attestation[len(attestation)-1] == 'A' {
+		replacement = "E"
+	}
+	tampered := BaselineAttestation(string(attestation)[:len(attestation)-1] + replacement)
+	if tampered == attestation {
+		t.Fatal("tampering fixture did not change the attestation")
+	}
 	if _, err := issuer.VerifyBaselineAttestation(tampered); !errors.Is(err, auth.ErrInvalidSignature) && !errors.Is(err, ErrInvalidAttestation) {
 		t.Fatalf("tampered attestation error = %v", err)
 	}

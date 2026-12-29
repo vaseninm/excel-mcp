@@ -1,0 +1,7 @@
+# The same bytes on every system: tests and embedded files compare content.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary
+*.pdf binary
+*.xlsx binary

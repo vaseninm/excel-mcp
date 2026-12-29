@@ -28,6 +28,7 @@ import (
 	"excel-mcp/internal/mcpserver"
 	"excel-mcp/internal/perfharness"
 	"excel-mcp/internal/relay"
+	"excel-mcp/internal/setup"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -43,16 +44,24 @@ func (values *stringList) Set(value string) error {
 }
 
 type dependencies struct {
-	getenv            func(string) string
-	userConfigDir     func() (string, error)
-	loadKeyPair       func(string, string) (tls.Certificate, error)
-	initializeKeyring func(auth.KeyringConfig) (keyringBootstrap, error)
-	newServe          func(host.ServeConfig) (serveProcess, error)
-	loadCredential    func(auth.PairingConfig) (pairingCredential, error)
-	newMCPServer      func(mcpserver.ServerConfig) (mcpProcess, error)
-	runPerformance    func(context.Context, perfharness.Config) (perfharness.Report, error)
-	executable        func() (string, error)
-	random            io.Reader
+	getenv                 func(string) string
+	userConfigDir          func() (string, error)
+	loadKeyPair            func(string, string) (tls.Certificate, error)
+	initializeKeyring      func(auth.KeyringConfig) (keyringBootstrap, error)
+	newServe               func(host.ServeConfig) (serveProcess, error)
+	loadCredential         func(auth.PairingConfig) (pairingCredential, error)
+	newMCPServer           func(mcpserver.ServerConfig) (mcpProcess, error)
+	runPerformance         func(context.Context, perfharness.Config) (perfharness.Report, error)
+	executable             func() (string, error)
+	random                 io.Reader
+	loadManagedRuntime     func(string, setup.RuntimeUse) (setup.ManagedRuntime, error)
+	newManagedTLS          func(context.Context, setup.RuntimeConfig) (managedTLS, error)
+	receiveInitialListener func(context.Context, setup.RuntimeConfig) (net.Listener, error)
+	wakeService            func(context.Context) (string, bool, error)
+	restartService         func(ctx context.Context, onlyIfNeeded bool) (string, bool, error)
+	setupInput             io.ReadCloser
+	windowsSetup           func(ctx context.Context, arguments []string, input io.Reader, output, diagnostics io.Writer) int
+	setupEnvironment       func() (setup.DiscoveryEnvironment, error)
 }
 
 type keyringBootstrap interface {
@@ -64,6 +73,11 @@ type serveProcess interface {
 	Wait(context.Context) error
 	Addr() net.Addr
 	PairingSource() auth.PairingSource
+}
+
+type managedTLS interface {
+	TLSConfig() *tls.Config
+	Refresh(context.Context) error
 }
 
 type pairingCredential interface {
@@ -97,6 +111,44 @@ func defaultDependencies() dependencies {
 		runPerformance: perfharness.RunSubprocess,
 		executable:     os.Executable,
 		random:         rand.Reader,
+		loadManagedRuntime: func(filename string, use setup.RuntimeUse) (setup.ManagedRuntime, error) {
+			platform, err := setup.CurrentPlatform()
+			if err != nil {
+				return setup.ManagedRuntime{}, err
+			}
+			// Windows clients start this command with the native spelling.
+			if windows, ok := setup.WindowsPath(filename); ok {
+				filename = windows
+			}
+			return setup.LoadManagedRuntime(filename, platform, nil, use)
+		},
+		newManagedTLS: func(ctx context.Context, expected setup.RuntimeConfig) (managedTLS, error) {
+			platform, err := setup.CurrentPlatform()
+			if err != nil {
+				return nil, setup.ErrTLSMaterial
+			}
+			return setup.NewManagedTLSController(ctx, platform, nil, expected, nil)
+		},
+		receiveInitialListener: func(ctx context.Context, expected setup.RuntimeConfig) (net.Listener, error) {
+			platform, err := setup.CurrentPlatform()
+			if err != nil {
+				return nil, err
+			}
+			return setup.ReceiveManagedListener(ctx, platform, nil, expected)
+		},
+		wakeService: func(ctx context.Context) (string, bool, error) {
+			config, started, err := setup.WakeInstalledService(ctx)
+			return config.Listen, started, err
+		},
+		restartService: func(ctx context.Context, onlyIfNeeded bool) (string, bool, error) {
+			config, started, err := setup.RestartInstalledService(ctx, onlyIfNeeded)
+			return config.Listen, started, err
+		},
+		setupInput: os.Stdin,
+		setupEnvironment: func() (setup.DiscoveryEnvironment, error) {
+			platform, err := setup.CurrentPlatform()
+			return setup.DiscoveryEnvironment{Environment: setup.Environment{Platform: platform, Files: setup.LocalReadOnlyFS{}, Clock: func() time.Time { return time.Now().UTC() }, Random: rand.Reader}}, err
+		},
 	}
 }
 
@@ -107,7 +159,7 @@ func Run(ctx context.Context, arguments []string, stdout, stderr io.Writer) int 
 		fmt.Fprintln(stderr, "excel-live-mcp: context is required")
 		return 1
 	}
-	return run(ctx, arguments, stdout, stderr, defaultDependencies())
+	return run(ctx, arguments, stdout, stderr, platformDependencies(defaultDependencies()))
 }
 
 func run(ctx context.Context, arguments []string, stdout, stderr io.Writer, deps dependencies) int {
@@ -124,10 +176,20 @@ func run(ctx context.Context, arguments []string, stdout, stderr io.Writer, deps
 		return runPairing(arguments[1:], stdout, stderr, deps)
 	case "mcp":
 		return runMCP(ctx, arguments[1:], stderr, deps)
+	case "ensure-service":
+		return runEnsureService(ctx, arguments[1:], stderr, deps)
 	case "doctor":
 		return runDoctor(ctx, arguments[1:], stdout, stderr, deps)
 	case "perf":
 		return runPerformance(ctx, arguments[1:], stdout, stderr, deps)
+	case "setup":
+		return runSetupRead(ctx, arguments[1:], stdout, stderr, deps)
+	case "windows-setup":
+		if deps.windowsSetup == nil {
+			fmt.Fprintln(stderr, "excel-live-mcp windows-setup: available only on Windows")
+			return 2
+		}
+		return deps.windowsSetup(ctx, arguments[1:], deps.setupInput, stdout, stderr)
 	case "help", "-h", "--help":
 		writeUsage(stderr)
 		return 0
@@ -247,7 +309,7 @@ func runDoctor(ctx context.Context, arguments []string, stdout, stderr io.Writer
 	var credential pairingCredential
 	credential, err = deps.loadCredential(auth.PairingConfig{
 		Directory:        filepath.Join(options.stateDirectory, "auth"),
-		ConfiguredSecret: deps.getenv(pairingSecretEnvironment),
+		ConfiguredSecret: configuredPairingSecret(options.configPath, deps),
 	})
 	if err != nil {
 		report.fail("pairing configuration", err)
@@ -324,23 +386,35 @@ func runMCP(ctx context.Context, arguments []string, stderr io.Writer, deps depe
 	}
 	credential, err := deps.loadCredential(auth.PairingConfig{
 		Directory:        filepath.Join(options.stateDirectory, "auth"),
-		ConfiguredSecret: deps.getenv(pairingSecretEnvironment),
+		ConfiguredSecret: configuredPairingSecret(options.configPath, deps),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "excel-live-mcp mcp: load pairing credential: %v\n", err)
 		return 1
 	}
 	defer credential.Close()
-	httpClient := &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: rootCAs, MinVersion: tls.VersionTLS12},
-	}}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: rootCAs, MinVersion: tls.VersionTLS12}}
+	if options.configPath != "" && deps.wakeService != nil {
+		dialer := &relayDialer{dial: (&net.Dialer{}).DialContext, now: time.Now, wake: func(ctx context.Context) (bool, error) {
+			_, started, err := deps.wakeService(ctx)
+			return started, err
+		}}
+		transport.DialContext = dialer.DialContext
+	}
+	httpClient := &http.Client{Transport: transport}
 	connection, err := mcpserver.NewClientConnection(mcpserver.RelayClientConfig{
 		Endpoint: options.relayEndpoint, Authorizer: credential,
-		HTTPClient: httpClient, Random: deps.random,
+		ClientLabel: options.clientName,
+		HTTPClient:  httpClient, Random: deps.random,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "excel-live-mcp mcp: %v\n", err)
 		return 1
+	}
+	// The lease shows an idle assistant as connected and may wake the service.
+	// The wizard's probe is not an assistant and must have neither effect.
+	if options.clientName != setup.ProbeClientLabel {
+		go connection.MaintainLease(ctx)
 	}
 	handlers := map[string]mcp.ToolHandler{
 		"list_workbooks":       connection.ListWorkbooksHandler(),
@@ -349,7 +423,7 @@ func runMCP(ctx context.Context, arguments []string, stderr io.Writer, deps depe
 	}
 	for _, tool := range []string{
 		"get_workbook_context", "get_selection", "get_range", "find", "inspect_formula",
-		"set_range", "delete_rows", "set_data_validation", "restore_operation",
+		"set_range", "delete_rows", "set_data_validation", "modify_sheet", "restore_operation",
 	} {
 		handler, handlerErr := connection.Handler(tool)
 		if handlerErr != nil {
@@ -382,10 +456,15 @@ func runServe(ctx context.Context, arguments []string, stderr io.Writer, deps de
 		fmt.Fprintf(stderr, "excel-live-mcp serve: %v\n", err)
 		return 2
 	}
-	certificate, err := deps.loadKeyPair(options.certificatePath, options.privateKeyPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "excel-live-mcp serve: load TLS certificate: %v\n", err)
-		return 1
+	var tlsConfig *tls.Config
+	var certificateRefresh func(context.Context) error
+	if options.managedRuntime == nil {
+		certificate, err := deps.loadKeyPair(options.certificatePath, options.privateKeyPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "excel-live-mcp serve: load TLS certificate: %v\n", err)
+			return 1
+		}
+		tlsConfig = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
 	}
 	var assets fs.FS
 	if options.assetsDirectory == "" {
@@ -397,12 +476,47 @@ func runServe(ctx context.Context, arguments []string, stderr io.Writer, deps de
 	} else {
 		assets = os.DirFS(options.assetsDirectory)
 	}
+	// Claim the first-start socket against the exact parsed runtime before TLS
+	// startup maintenance can publish a newer leaf generation. This capability
+	// never replaces the normal TLS controller or installation identity checks.
+	var retainedListener net.Listener
+	if options.managedRuntime != nil && deps.receiveInitialListener != nil {
+		retainedListener, err = deps.receiveInitialListener(ctx, *options.managedRuntime)
+		if err != nil {
+			if retainedListener != nil {
+				_ = retainedListener.Close()
+			}
+			fmt.Fprintf(stderr, "excel-live-mcp serve: %v\n", setup.ErrInitialListener)
+			return 1
+		}
+	}
+	if retainedListener != nil {
+		defer retainedListener.Close() // Also covers TLS/constructor/start failures.
+	}
+	if options.managedRuntime != nil {
+		if deps.newManagedTLS == nil {
+			fmt.Fprintln(stderr, "excel-live-mcp serve: managed TLS controller unavailable")
+			return 1
+		}
+		controller, err := deps.newManagedTLS(ctx, *options.managedRuntime)
+		if err != nil || controller == nil || controller.TLSConfig() == nil {
+			fmt.Fprintf(stderr, "excel-live-mcp serve: %v\n", setup.ErrTLSMaterial)
+			return 1
+		}
+		tlsConfig, certificateRefresh = controller.TLSConfig(), controller.Refresh
+	}
 	runtime, err := deps.newServe(host.ServeConfig{
+		Installation:            options.installation,
+		Enrollment:              options.enrollment,
 		Address:                 options.address,
+		RetainedListener:        retainedListener,
 		StateDirectory:          options.stateDirectory,
-		TLSConfig:               &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12},
+		TLSConfig:               tlsConfig,
+		CertificateRefresh:      certificateRefresh,
 		Assets:                  assets,
-		PairingSecret:           deps.getenv(pairingSecretEnvironment),
+		PairingSecret:           configuredPairingSecret(options.configPath, deps),
+		RequireExistingPairing:  options.configPath != "",
+		AllowStop:               options.managedRuntime != nil && setup.StopsServiceByRequest(options.managedRuntime.Executable),
 		ProductionOrigin:        options.productionOrigin,
 		DevelopmentOrigins:      append([]string(nil), options.developmentOrigins...),
 		AllowUnsafeExternalBind: options.allowUnsafeExternalBind,
@@ -427,6 +541,10 @@ func runServe(ctx context.Context, arguments []string, stderr io.Writer, deps de
 }
 
 type serveOptions struct {
+	managedRuntime          *setup.RuntimeConfig
+	installation            relay.InstallationStatusSource
+	enrollment              *setup.EnrollmentRegistry
+	configPath              string
 	address                 string
 	stateDirectory          string
 	assetsDirectory         string
@@ -441,6 +559,8 @@ type serveOptions struct {
 }
 
 type mcpOptions struct {
+	configPath               string
+	clientName               string
 	relayEndpoint            string
 	stateDirectory           string
 	certificateAuthorityPath string
@@ -480,6 +600,7 @@ func runPerformance(
 }
 
 type doctorOptions struct {
+	configPath               string
 	relayEndpoint            string
 	stateDirectory           string
 	certificateAuthorityPath string
@@ -537,6 +658,8 @@ func parseMCPOptions(arguments []string, stderr io.Writer, deps dependencies) (m
 	}
 	flags := flag.NewFlagSet("excel-live-mcp mcp", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.StringVar(&options.configPath, "config", "", "absolute managed runtime.json path")
+	flags.StringVar(&options.clientName, "client-name", "", "informational client label; does not grant authority or select a workbook")
 	flags.StringVar(&options.relayEndpoint, "relay", options.relayEndpoint, "loopback HTTPS relay origin")
 	flags.StringVar(&options.stateDirectory, "state-dir", options.stateDirectory, "serve state directory containing pairing configuration")
 	flags.StringVar(&options.certificateAuthorityPath, "tls-ca", "", "optional PEM CA certificate for the relay")
@@ -548,6 +671,16 @@ func parseMCPOptions(arguments []string, stderr io.Writer, deps dependencies) (m
 	}
 	if flags.NArg() != 0 {
 		return mcpOptions{}, false, fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	if !setup.ValidClientLabel(options.clientName) {
+		return mcpOptions{}, false, setup.ErrInvalidModel
+	}
+	if hasConfig(flags) {
+		managed, err := managedOptions(flags, options.configPath, setup.RuntimeMCP, deps, []string{"relay", "state-dir", "tls-ca"})
+		if err != nil {
+			return mcpOptions{}, false, err
+		}
+		options.relayEndpoint, options.stateDirectory, options.certificateAuthorityPath = managed.Config.Origin, managed.Config.StateDir, managed.Config.TLS.CA
 	}
 	for _, value := range []*string{&options.stateDirectory, &options.certificateAuthorityPath} {
 		if *value == "" {
@@ -639,6 +772,7 @@ func parseDoctorOptions(arguments []string, stderr io.Writer, deps dependencies)
 	}
 	flags := flag.NewFlagSet("excel-live-mcp doctor", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.StringVar(&options.configPath, "config", "", "absolute managed runtime.json path")
 	flags.StringVar(&options.relayEndpoint, "relay", options.relayEndpoint, "loopback HTTPS relay origin")
 	flags.StringVar(&options.stateDirectory, "state-dir", options.stateDirectory, "serve state directory containing pairing configuration")
 	flags.StringVar(&options.certificateAuthorityPath, "tls-ca", "", "optional PEM CA certificate for the relay")
@@ -651,6 +785,14 @@ func parseDoctorOptions(arguments []string, stderr io.Writer, deps dependencies)
 	}
 	if flags.NArg() != 0 {
 		return doctorOptions{}, false, fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	if hasConfig(flags) {
+		managed, err := managedOptions(flags, options.configPath, setup.RuntimeDoctor, deps, []string{"relay", "state-dir", "tls-ca", "manifest"})
+		if err != nil {
+			return doctorOptions{}, false, err
+		}
+		options.relayEndpoint, options.stateDirectory, options.certificateAuthorityPath = managed.Config.Origin, managed.Config.StateDir, managed.Config.TLS.CA
+		options.manifestPath = managed.ManifestPath
 	}
 	for _, value := range []*string{&options.stateDirectory, &options.certificateAuthorityPath, &options.manifestPath} {
 		if *value == "" {
@@ -816,6 +958,7 @@ func parseServeOptions(arguments []string, stderr io.Writer, deps dependencies) 
 	}
 	flags := flag.NewFlagSet("excel-live-mcp serve", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.StringVar(&options.configPath, "config", "", "absolute managed runtime.json path")
 	flags.StringVar(&options.address, "listen", options.address, "numeric HTTPS listen address")
 	flags.StringVar(&options.stateDirectory, "state-dir", options.stateDirectory, "owner-only durable state directory")
 	flags.StringVar(&options.assetsDirectory, "assets-dir", options.assetsDirectory, "development override for built Add-in assets")
@@ -835,6 +978,25 @@ func parseServeOptions(arguments []string, stderr io.Writer, deps dependencies) 
 	}
 	if flags.NArg() != 0 {
 		return serveOptions{}, false, fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	if hasConfig(flags) {
+		managed, err := managedOptions(flags, options.configPath, setup.RuntimeServe, deps, []string{"listen", "state-dir", "assets-dir", "tls-cert", "tls-key", "origin", "dev-origin", "unsafe-external-bind"})
+		if err != nil {
+			return serveOptions{}, false, err
+		}
+		options.address, options.stateDirectory, options.productionOrigin = managed.Config.Listen, managed.Config.StateDir, managed.Config.Origin
+		options.managedRuntime = &managed.Config
+		options.certificatePath, options.privateKeyPath = managed.Config.TLS.Certificate, managed.Config.TLS.PrivateKey
+		if managed.Enrollment != nil {
+			options.enrollment, err = setup.NewEnrollmentRegistry(managed.Enrollment, managed.Config, nil, nil)
+			if err != nil {
+				return serveOptions{}, false, err
+			}
+		}
+		options.installation = setup.ManagedIdentitySource{Started: managed.Config, Load: func() (setup.RuntimeConfig, error) {
+			current, err := deps.loadManagedRuntime(options.configPath, setup.RuntimeIdentity)
+			return current.Config, err
+		}}
 	}
 	if strings.TrimSpace(options.certificatePath) == "" || strings.TrimSpace(options.privateKeyPath) == "" {
 		return serveOptions{}, false, errors.New("--tls-cert and --tls-key are required")
@@ -890,5 +1052,5 @@ func validateAssetsDirectory(directory string) error {
 }
 
 func writeUsage(writer io.Writer) {
-	fmt.Fprintln(writer, "Usage: excel-live-mcp <init|serve|pairing|mcp|doctor|perf> [options]")
+	fmt.Fprintln(writer, "Usage: excel-live-mcp <init|serve|pairing|mcp|ensure-service|doctor|perf|setup> [options]")
 }

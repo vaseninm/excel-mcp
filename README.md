@@ -1,6 +1,6 @@
 # Excel Live MCP
 
-Локальный мост между MCP-клиентом и **открытой** книгой Excel. Go-процесс `serve` держит HTTPS relay, Office.js Add-in работает внутри Excel, отдельный `mcp` subprocess обслуживает stdio-клиент. Первая проверяемая платформа — Excel for Mac; сборки также создаются для Windows, но работа на Windows-host пока не подтверждена.
+Локальный мост между MCP-клиентом и **открытой** книгой Excel. Go-процесс `serve` держит HTTPS relay, Office.js Add-in работает внутри Excel, отдельный `mcp` subprocess обслуживает stdio-клиент. Первая проверяемая платформа — Excel for Mac; сборки также создаются для Windows, но работа на Windows-host пока не подтверждена. Установщик и мастер для Windows написаны, но на настоящей Windows ещё не запускались: [устройство и проверка](docs/windows-setup.md).
 
 Проект **ещё не готов к публичному релизу**: остаются Mac integration/acceptance checks, Windows smoke test и оформление прав на заимствованный код. Точный прогресс — в [OpenSpec tasks](openspec/changes/build-excel-live-mcp-mvp/tasks.md).
 
@@ -16,9 +16,17 @@ npm run build
 
 Готовый бинарник: `.build/bin/excel-live-mcp` (`.exe` на Windows). `npm run build` сначала собирает Add-in, затем встраивает production assets в Go-бинарник; при запуске `addin/dist` не нужен. `npm run crossbuild` создаёт `darwin/arm64`, `darwin/amd64`, `windows/amd64` и [manifest с контрольными суммами](docs/release-build.md). Это локальные артефакты, не опубликованный релиз. `npm run check` выполняет lint, typecheck, тесты и сборку; живой Excel в этот набор не входит. `npm run clean` удаляет только воспроизводимые build outputs.
 
+Mac-мастер реализован как отдельный local-test путь: `npm run mac:package` на Mac создаёт воспроизводимые app bundles/zip для arm64 и Intel со встроенными Go/Add-in и Swift trust helper. GUI включает install progress, activation/re-pair, диагностику, add-client и resource repair/uninstall; mutation logic остаётся в Go. Сквозная живая приёмка и публичная подпись ещё не подтверждены; helper при сборке не запускается. Статус и ограничения — в [setup engine](docs/mac-setup-engine.md), [верификации](docs/mac-setup-verification.md), [Mac setup guide](docs/mac-user-setup-draft.md) и [compatibility/release report](docs/mac-setup-release-status.md). Описанный ниже ручной legacy-путь сохраняется.
+
 ## Первый запуск на Mac
 
-1. Подготовьте HTTPS-сертификат и private key для `localhost` с подходящим SAN. Сертификат должен быть доверен **macOS/Excel** и MCP-клиенту. Программа не выпускает сертификат и не меняет trust store. Если используете свою CA, её PEM-файл передайте в `--tls-ca` для `mcp`/`doctor`; одного этого флага недостаточно для доверия Excel. Не добавляйте private key в Git.
+Managed-мастер также поддерживает отдельный выбор **Gemini CLI** и
+**Antigravity** наряду с Codex/Claude: см. [клиенты и профили](docs/mac-user-setup-draft.md#добавить-клиента-позднее).
+Это не подключение Gemini web/desktop и не автоматический выбор модели.
+
+Это ручной legacy-путь, не managed-мастер из Mac guide. Он не выполняет автоматическую установку/trust/enrollment.
+
+1. Подготовьте HTTPS-сертификат и private key для `localhost` с подходящим SAN. Сертификат должен быть доверен **macOS/Excel** и MCP-клиенту. В этом ручном пути сертификат и системное доверие готовятся отдельно; `serve` их не устанавливает. Если используете свою CA, её PEM-файл передайте в `--tls-ca` для `mcp`/`doctor`; одного этого флага недостаточно для доверия Excel. Не добавляйте private key в Git.
 2. Перед первым запуском создайте signing keyring, убедитесь, что порт `3000` свободен, и запустите relay (пути замените абсолютными):
 
    ```sh
@@ -65,7 +73,7 @@ codex mcp list
 
 Сначала вызовите `list_workbooks`, затем `switch_workbook` с точным `session`. Имя книги — только отображаемые метаданные; при двух открытых книгах не выбирайте target по имени. Выбор локален для каждого MCP-соединения, новый subprocess начинает без выбора. Перед изменением проверяйте live context и нужные диапазоны; для мутации задавайте уникальный `operation_id`. При неизвестном исходе смотрите `get_operation_status`, **не повторяйте запись с новым id**. Восстановление поддержано не для всех действий; сверяйте `restore_supported` и [recovery guide](docs/operation-recovery.md).
 
-Сейчас CLI публикует 12 инструментов: `list_workbooks`, `switch_workbook`, `get_operation_status`, `get_workbook_context`, `get_selection`, `get_range`, `find`, `inspect_formula`, `set_range`, `delete_rows`, `set_data_validation`, `restore_operation`. Обработчики `modify_sheet`, `modify_structure`, `modify_object`, `recalculate` есть в Add-in, но **не опубликованы в CLI**. Экспериментальные `copy_range` и `execute_officejs` закрыты до специальных Mac-проверок. Наличие схемы инструмента не означает его публикацию. Примеры вызова приведены в [руководстве MCP](docs/mcp.md). Контракт описан в [docs/protocol.md](docs/protocol.md).
+Сейчас CLI публикует 13 инструментов: `list_workbooks`, `switch_workbook`, `get_operation_status`, `get_workbook_context`, `get_selection`, `get_range`, `find`, `inspect_formula`, `set_range`, `delete_rows`, `set_data_validation`, `modify_sheet`, `restore_operation`. `modify_sheet` создаёт, переименовывает, активирует, скрывает, показывает и удаляет листы. [Пример создания листа и правила удаления](docs/mcp.md#управление-листами). Обработчики `modify_structure`, `modify_object`, `recalculate` есть в Add-in, но **не опубликованы в CLI**. Экспериментальный `copy_range` ещё ждёт release gate; `execute_officejs` прошёл специальную Mac-проверку 12.11, но также остаётся закрытым до отдельного решения владельца. Наличие схемы инструмента не означает его публикацию. [Удаление строк и выпадающие списки](docs/mcp.md#удаление-строк-и-выпадающие-списки). Контракт: [docs/protocol.md](docs/protocol.md).
 
 ## Если не подключается
 
